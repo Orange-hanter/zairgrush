@@ -655,6 +655,10 @@ boot smoke нужно поднимать приложение без внешн�
 
 - [`stands/cod-doc/`](stands/cod-doc/README.md) — Python-проект,
   ~1390 тестов, ruff + mypy strict, гейт 7 минут.
+- [`stands/toy-factory/`](stands/toy-factory/README.md) — платный дымовой
+  прогон фабрики на игрушечном репозитории. Тот же путь «opencode — гейт —
+  ревью — подтверждение — коммит» без сети и без установленных `opencode` и
+  `claude` проверяет `tools/swarm/tests/test_factory_e2e.py` (FAC-010).
 
 Что из этого стоит проверить на ЛЮБОМ новом стенде — четыре вопроса,
 каждый из которых на cod-doc ответил «нет» и молчал до середины работы:
