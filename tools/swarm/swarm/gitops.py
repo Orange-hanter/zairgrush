@@ -580,7 +580,7 @@ def work_patch(loop: LoopLike) -> bytes:
          "--", *changed],
         cwd=loop.state.root, capture_output=True, check=True).stdout
 
-def revert(loop: LoopLike) -> list[str]:
+def revert(loop: LoopLike, paths: list[str] | None = None) -> list[str]:
     """Откат работы агента, включая СОЗДАННЫЕ файлы.
 
     `git checkout -- .` возвращает отслеживаемые файлы, но untracked
@@ -589,7 +589,7 @@ def revert(loop: LoopLike) -> list[str]:
     поимённо то, что реально изменено, — по всему дереву не метём,
     чтобы не задеть чужое.
     """
-    changed = _agent_changes(loop)
+    changed = _agent_changes(loop) if paths is None else paths
     if not changed:
         return []
     # Решает HEAD, а не индекс: после `add -N` созданный файл «отслеживаем»,
@@ -695,6 +695,29 @@ def cleanup(loop: LoopLike, task: dict[str, Any], reason: str) -> str | None:
                        stderr=(r.stderr or "").strip()[:300])
         return None
     return label
+
+def resume_stash(loop: LoopLike, sha: object) -> tuple[list[str], str | None]:
+    """Наложить стэш задачи на дерево -> (файлы стэша, текст отказа).
+
+    `apply`, не `pop`: стэш остаётся, пока его не уберёт человек. SHA лежит
+    в tasks.json, а это данные: берётся только запись из `git stash list`.
+    """
+    if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40,64}", sha)
+            and sha in loop.state.stash_shas()):
+        return [], f"стэша {str(sha)[:64]!r} нет в `git stash list`"
+    files = state_mod.git_z(loop.state.root, "stash", "show", "--name-only",
+                            "--include-untracked", "--no-renames", "-z", sha)
+    before = (loop.pre_existing | loop.run_dirt
+              | set(loop.state.changed_files()))
+    # Застейдженную чужую правку git слил бы со стэшем молча.
+    if foreign := sorted(before.intersection(files)):
+        return files, f"незакоммиченные правки тех же файлов: {', '.join(foreign)}"
+    r = loop.sh(["git", "stash", "apply", "-q", sha])
+    if r.returncode == 0:
+        return files, None
+    revert(loop, [p for p in loop.state.changed_files()
+                  if p not in before and not state_mod.owned_by_loop(p)])
+    return files, f"{r.stderr}\n{r.stdout}".strip() or "git stash apply не удался"
 
 def _apply_patch(loop: LoopLike, diff_text: str | bytes) -> bool:
     """Вернуть worktree к сохранённому лучшему состоянию.

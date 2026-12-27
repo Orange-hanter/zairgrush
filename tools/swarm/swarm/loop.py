@@ -392,7 +392,9 @@ class Loop:
         # отпечаток дерева: зелёный гейт до него — уже не справка.
         self.gate_green = None
         # Дуэль на ступени не играется: конфиг плеча перебил бы её модель.
-        plan = None if self._ladder_base else duel.plan(self.config, task["id"])
+        # При продолжении из стэша тоже: плечи расходятся от чистого дерева.
+        solo = self._ladder_base or task.get("resume_stash")
+        plan = None if solo else duel.plan(self.config, task["id"])
         if plan is None:
             return _rc_implement_with_quota_wait(self, task, feedback, iteration)
         return self._duel_implement(plan, task, feedback, iteration)
@@ -708,6 +710,17 @@ class Loop:
         self.ui(f"    {what}; работа в stash, задача возвращена в очередь")
         return "budget_stop"
 
+    def _stash_conflict(self, task: dict[str, Any], error: str) -> str:
+        """Стэш не лёг: начинать с чистого дерева молча нельзя."""
+        tid, stash = task["id"], task.get("stash")
+        self.state.log("stash_resume_failed", task=tid, stderr=error[:300])
+        what = f"стэш {stash} не применён: {error[:300]}"
+        qid = self.state.ask(tid, ASK_USER, what, stash=stash)
+        self.state.set_status(tid, "blocked", reason="stash_conflict",
+                              question_id=qid, diagnosis=what)
+        self.ui(f"    {what}")
+        return "blocked"
+
     def _run_task(self, task: dict[str, Any]) -> str:
         tid = task["id"]
         self.polish_rounds = 0  # доводки по minor — счёт на задачу (RSF-011)
@@ -747,6 +760,19 @@ class Loop:
                 "исполнению во всех последующих итерациях",
             }
         feedback = dict(human) if human else None
+        # Только после зелёного baseline: он судит HEAD, а применённое позже
+        # pre_existing не содержит — это работа задачи.
+        sha = task.get("resume_stash")
+        if sha:
+            self.state.set_status(tid, "in_progress", resume_stash=None)
+            files, error = gitops.resume_stash(self, sha)
+            if error is not None:
+                return self._stash_conflict(task, error)
+            self.state.log("stash_resumed", task=tid, sha=sha, files=files)
+            note = ("в рабочем дереве лежит твоя прошлая работа по этой задаче; "
+                    "продолжи её, не начинай заново")
+            feedback = dict(human or {})
+            feedback["note"] = "; ".join(filter(None, [note, feedback.get("note")]))
         # E11, плечо B: тесты пишет отдельный вызов ДО исполнителя — тогда
         # реализации ещё нет на диске, и независимость автора получается
         # структурной, а не обещанной. Гейт между тестировщиком и

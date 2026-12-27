@@ -34,6 +34,52 @@ SW = pathlib.Path(__file__).resolve().parent
 
 # (имя, файл, было, стало, чем обязана ловиться)
 MUTATIONS = [
+    # --- RSF-017: продолжение из стэша ---
+    ("из стэша: применяется до baseline-гейта",
+     "swarm/loop.py",
+     """        ok, tail = self.gate(task)
+        if not ok:
+            self.state.log("baseline_red\"""",
+     """        if task.get("resume_stash"):
+            gitops.resume_stash(self, task["resume_stash"])
+        ok, tail = self.gate(task)
+        if not ok:
+            self.state.log("baseline_red\"""",
+     "test_resume_stash"),
+    ("из стэша: resume_stash не снимается с задачи",
+     "swarm/loop.py",
+     """            self.state.set_status(tid, "in_progress", resume_stash=None)
+""",
+     """            pass
+""",
+     "test_resume_stash"),
+    ("из стэша: SHA не сверяется со списком",
+     "swarm/gitops.py",
+     """            and sha in loop.state.stash_shas()):""",
+     """            ):""",
+     "test_resume_stash"),
+    ("из стэша: после конфликта раунд продолжается",
+     "swarm/loop.py",
+     """                return self._stash_conflict(task, error)""",
+     """                pass""",
+     "test_resume_stash"),
+    ("из стэша: дерево после конфликта не возвращается",
+     "swarm/gitops.py",
+     """    revert(loop, [p for p in loop.state.changed_files()""",
+     """    ([p for p in loop.state.changed_files()""",
+     "test_resume_stash"),
+    ("из стэша: накладывается поверх чужой правки",
+     "swarm/gitops.py",
+     """    if foreign := sorted(before.intersection(files)):""",
+     """    if foreign := []:""",
+     "test_resume_stash"),
+    ("из стэша: берётся самый старый с меткой",
+     "swarm/state.py",
+     """        for line in out.splitlines():
+            sha, _, subject""",
+     """        for line in reversed(out.splitlines()):
+            sha, _, subject""",
+     "test_resume_stash"),
     # --- RSF-004: ступени исполнителя и запасная модель ревью ---
     ("ступени: одна ступень используется повторно",
      "swarm/ladder.py",
