@@ -60,9 +60,10 @@ def extract_fenced_code(text: str) -> str | None:
 # `width&lt;1` -> «width меньше 1»), а не форму, и ретраи кончаются.
 # Тегов в промпте ревьюера нет — форму модель придумывает сама.
 TAGGED_FIELD_RE = re.compile(
-    r"<(verdict|summary|findings|out_of_scope_notes|verification_requests)>"
+    r"<(verdict|summary|findings|out_of_scope_notes|verification_requests|acceptance)>"
     r"(.*?)</\1>", re.DOTALL)
-_JSON_FIELDS = ("findings", "out_of_scope_notes", "verification_requests")
+_JSON_FIELDS = ("findings", "out_of_scope_notes", "verification_requests",
+                "acceptance")
 
 
 def repair_verdict(payload: Any) -> dict[str, Any] | None:

@@ -1664,7 +1664,7 @@ function paneSpec(t) {
   if (t.spec) h += `<div class="sec"><h3>Что просили сделать</h3>
     <div class="spec rich">${rich(t.spec)}</div></div>`;
   if (t.acceptance?.length) h += `<div class="sec"><h3>Критерии приёмки</h3>
-    <ul class="acc">${t.acceptance.map(a => `<li>${richInline(a)}</li>`).join('')}</ul></div>`;
+    <ul class="acc">${t.acceptance.map(a => `<li>${richInline(a.text ?? a)}${a.met === 'no' ? ' <b>НЕ выполнен</b>' : a.met === 'unverifiable' ? ' <b>не проверен</b>' : ''}</li>`).join('')}</ul></div>`;
   if (t.human_decisions?.length) h += `<div class="sec"><h3>Ваши решения по задаче</h3>
     <ul class="acc">${t.human_decisions.map(d => `<li>${richInline(d)}</li>`).join('')}</ul></div>`;
   const u = t._unclear;
