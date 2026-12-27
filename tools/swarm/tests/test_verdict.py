@@ -10,6 +10,7 @@
 import importlib.util
 import pathlib
 import sys
+import tempfile
 import unittest
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent / "swarm"
@@ -379,6 +380,7 @@ class _LoopHarness:
             def work_diff(self):
                 return ""
             root = "."
+            dir = pathlib.Path(tempfile.mkdtemp())
 
             def set_status(self, tid, status, **fields):
                 outer.events.append(("status", status, fields.get("reason")))

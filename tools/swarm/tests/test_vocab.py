@@ -184,6 +184,7 @@ class TestEveryEmittedKindIsNamed(unittest.TestCase):
         "batch_review_failed", "batch_fix_created", "acceptance_unmet",
         "acceptance_evidence_missing", "acceptance_undeclared",
         "executor_escalated", "review_fallback",
+        "open_major_blocks", "polish_round",
     ]
 
     def test_every_emitted_kind_has_a_russian_name(self):

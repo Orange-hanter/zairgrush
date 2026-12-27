@@ -16,6 +16,7 @@
     swarm task check                  целостность tasks.json и схема §4.3
     swarm why [задача]                  почему встала и что делать дальше
     swarm report [--task ID] [--json]   хроника прогона связным текстом
+    swarm findings [ID] [--open] [--json]  реестр находок ревью
     swarm board [--open]                доска прогона одной страницей (HTML)
     swarm map [--budget N]              карта символов репозитория
     swarm impact <symbol>               кто вызывает символ
@@ -111,6 +112,8 @@ KNOWN_CONFIG_KEYS = frozenset(
         "confirm_effort_pool",
         "confirm_lens",
         "acceptance_check",
+        "minor_fix_rounds",
+        "minor_fix_min_confidence",
         "triage",
         "triage_arm",
         "doc_skip_max_lines",
@@ -290,6 +293,16 @@ def load_config(root: str | pathlib.Path) -> dict[str, Any]:
                     f'["python3", "-m", "pytest"]',
                     file=sys.stderr,
                 )
+            for key, kinds, hint in (
+                ("minor_fix_rounds", (int,), "целое число >= 0"),
+                ("minor_fix_min_confidence", (int, float), "число от 0 до 1"),
+            ):
+                value = parsed.get(key, 0)
+                if type(value) not in kinds or value < 0:
+                    print(
+                        f"ВНИМАНИЕ: {path}: {key} = {value!r} — нужно {hint}",
+                        file=sys.stderr,
+                    )
             spend = parsed.get("spending")
             if spend is not None and spend not in SPENDING_MODES:
                 # Опечатка в режиме денег не имеет права молча включить
@@ -375,6 +388,7 @@ from climisc import (  # noqa: E402
 from clireport import (  # noqa: E402
     cmd_ab,
     cmd_board,
+    cmd_findings,
     cmd_impact,
     cmd_map,
     cmd_report,
@@ -407,6 +421,7 @@ __all__ = [
     "cmd_completion",
     "cmd_docmap",
     "cmd_doctor",
+    "cmd_findings",
     "cmd_go",
     "cmd_impact",
     "cmd_inbox",
@@ -437,6 +452,7 @@ EPILOG = """
   why [задача]                почему встала и что нажать дальше
   report --task <id>          хроника задачи связным текстом
   report --json               то же сырьём, без обрезки
+  findings --open             находки, оставшиеся неисправленными
   retry <задача> --note "…"   вернуть в очередь с указанием
   board --serve               живая доска вне прогона (снимок: board)
 
@@ -453,6 +469,7 @@ EPILOG = """
 тонкая настройка — swarm.toml в корне репозитория: гейт, бюджеты, пулы
 моделей ревьюера, память E9, эксперименты ([experiments] memory|skeleton),
 confirm_lens, acceptance_check (отметка на каждый пункт приёмки),
+minor_fix_rounds (доводка по открытым minor),
 board_open/board_port, cod_doc_url (ссылки доски в cod-doc).
 Опечатку в имени ключа петля назовёт при старте; примеры значений — в
 руководстве оператора (08-док).
@@ -536,7 +553,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_pair)
 
     p = sub.add_parser("plan", help="декомпозиция цели в задачи")
-    p.add_argument("--goal", required=True, help="цель прогона одной фразой")
+    p.add_argument("--goal", help="цель прогона одной фразой")
+    p.add_argument(
+        "--from",
+        dest="from_file",
+        metavar="FILE",
+        help="готовый план-дифф (JSON): проверить и применить без вызова модели",
+    )
     p.add_argument(
         "--dry-run",
         action="store_true",
@@ -765,6 +788,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="сырые записи журнала без обрезки, по строке на запись",
     )
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser(
+        "findings",
+        help="реестр находок ревью",
+        description=inspect.getdoc(cmd_findings),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("task", nargs="?", help="только находки одной задачи")
+    p.add_argument("--open", action="store_true",
+                   help="только open и carried")
+    p.add_argument("--json", action="store_true",
+                   help="записи реестра, по строке на запись")
+    p.set_defaults(func=cmd_findings)
 
     p = sub.add_parser(
         "why",

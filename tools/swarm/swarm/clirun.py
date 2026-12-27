@@ -211,7 +211,8 @@ def _openrouter_start(
     """(usage ключа на старте, смещение метрик) или None — старт запрещён."""
     path = st.metrics_path
     offset = path.stat().st_size if path.exists() else 0
-    if not any(spending.openrouter_roles(cfg)):
+    roles = spending.openrouter_roles(cfg)
+    if not any(roles):
         return None, offset
     info = _key_info(cfg)
     if info is None:
@@ -221,10 +222,21 @@ def _openrouter_start(
     remaining = info["limit_remaining"]
     if remaining is not None and budget is not None:
         left = round(budget - st.total_spend(), 2)
-        if remaining < left:
-            print(f"остаток ключа OpenRouter ${remaining} меньше остатка "
-                  f"бюджета прогона ${left} — старт отменён", file=sys.stderr)
+        # Ключ оплачивает весь прогон, только когда на нём обе роли. Ревью
+        # Claude тратит бюджет, но не ключ: ключу хватает денег на вызовы
+        # своей роли, а не на весь потолок.
+        need, what = left, "остатка бюджета прогона"
+        if not all(roles):
+            cap = spending.call_cap(cfg, "executor_budget_usd" if roles[0]
+                                    else "review_budget_usd")
+            need, what = min(left, cap or left), "потолка одного вызова"
+        if remaining < need:
+            print(f"остаток ключа OpenRouter ${remaining} меньше {what} "
+                  f"${need} — старт отменён", file=sys.stderr)
             return None
+        if remaining < left:
+            cli.ui(f"ВНИМАНИЕ: остаток ключа OpenRouter ${remaining}, бюджет "
+                   f"прогона ${left}: ключ может кончиться раньше")
     if info["limit"] is None:
         cli.ui("ВНИМАНИЕ: ключ без лимита: предел только счётчик петли")
     return info["usage"], offset

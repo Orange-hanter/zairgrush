@@ -68,6 +68,8 @@ KIND_RU = {
     "acceptance_unmet": "пункты приёмки не выполнены",
     "acceptance_evidence_missing": "доказательство пункта не найдено",
     "acceptance_undeclared": "исполнитель не отчитался по пунктам",
+    "open_major_blocks": "открытые major не дают закрыть",
+    "polish_round": "доводка по мелочам",
     "executor_unavailable": "исполнитель недоступен",
     "state_written": "состояние записано",
     "pre_existing_dirt": "чужая грязь в дереве",
@@ -481,6 +483,18 @@ def _acceptance_evidence_missing(r: dict[str, Any]) -> tuple[str, set[str]]:
     return text, {"round", "item", "evidence"}
 
 
+def _open_major_blocks(r: dict[str, Any]) -> tuple[str, set[str]]:
+    text = (f"approve раунда {r.get('round')} не принят: открытых "
+            f"major/blocker {r.get('count')}")
+    return text, {"round", "count"}
+
+
+def _polish_round(r: dict[str, Any]) -> tuple[str, set[str]]:
+    text = (f"доводка после approve раунда {r.get('round')}: открытых "
+            f"мелочей {r.get('count')}")
+    return text, {"round", "count"}
+
+
 def _executor_unavailable(r: dict[str, Any]) -> tuple[str, set[str]]:
     return (f"исполнитель недоступен, прогон остановлен: {_s(r.get('stderr'))}",
             {"stderr"})
@@ -567,6 +581,8 @@ NARRATORS: dict[str, Narrator] = {
     "acceptance_unmet": _acceptance_unmet,
     "acceptance_evidence_missing": _acceptance_evidence_missing,
     "acceptance_undeclared": _acceptance_undeclared,
+    "open_major_blocks": _open_major_blocks,
+    "polish_round": _polish_round,
     "executor_unavailable": _executor_unavailable,
     "state_written": lambda r: (
         f"состояние записано (отпечаток {r.get('sha')})", {"sha"}),

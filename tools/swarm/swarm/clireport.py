@@ -268,9 +268,56 @@ def cmd_report(args: argparse.Namespace) -> int:
             print(f"  {str(r.get('ts', ''))[11:19]}  {vocab.narrate(r)}")
         print()
 
+    _print_open_findings(st, args.task)
     print(f"записей: {len(rows)}; сырьё без обрезки — "
           f"`{_prefix(str(args.root))} report --json`")
     return 0
+
+
+
+def cmd_findings(args: argparse.Namespace) -> int:
+    """Реестр находок ревью: что найдено, исправлено и осталось открытым."""
+    ledger = cli.load_mod("findings")
+    vocab = cli.load_mod("vocab")
+    rows = ledger.load(cli.state_mod.SwarmState(args.root))
+    if args.task:
+        rows = [r for r in rows if r.get("task") == args.task]
+    if args.open:
+        rows = [r for r in rows if r.get("status") in ledger.OPEN]
+    if args.json:
+        for r in rows:
+            print(json.dumps(r, ensure_ascii=False))
+        return 0
+    if not rows:
+        print("находок нет")
+        return 0
+    print(f"{'fid':<12}{'задача':<10}{'статус':<9}{'тяжесть':<9}"
+          f"{'раунд':>5}  где — что")
+    for r in rows:
+        where = str(r.get("file") or "")
+        if r.get("line"):
+            where += f":{r['line']}"
+        issue = " ".join(str(r.get("issue") or "").split())
+        print(f"{r['fid']:<12}{r.get('task')!s:<10}{r.get('status')!s:<9}"
+              f"{vocab.ru(vocab.SEVERITY_RU, r.get('severity'))!s:<9}"
+              f"{r.get('round')!s:>5}  {where} — {issue}")
+    return 0
+
+
+
+def _print_open_findings(st: Any, task_id: str | None) -> None:
+    ledger = cli.load_mod("findings")
+    rows = [r for r in ledger.load(st) if r.get("status") in ledger.OPEN
+            and (not task_id or r.get("task") == task_id)]
+    if not rows:
+        return
+    major = sum(r.get("severity") in ledger.SERIOUS for r in rows)
+    print(f"открытых находок: {len(rows)} (major {major})")
+    by_task: dict[str, int] = {}
+    for r in rows:
+        by_task[str(r.get("task"))] = by_task.get(str(r.get("task")), 0) + 1
+    for tid, count in sorted(by_task.items()):
+        print(f"  {tid}: {count}")
 
 
 
