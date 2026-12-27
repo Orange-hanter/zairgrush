@@ -33,6 +33,7 @@ def _load(name):
 
 st = _load("state")
 lp = _load("loop")
+gitops = sys.modules["gitops"]
 ag = _load("agents")
 
 
@@ -264,6 +265,86 @@ class TestRevertRemovesNewFiles(GitCase):
         self.loop.revert()
         self.assertTrue(self.state.tasks_path.exists(),
                         "`git clean` не должен уносить .swarm/")
+
+
+class TestRevertDecidesByHead(GitCase):
+    """RSF-001: после `add -N` созданный файл числится в индексе.
+
+    Откат по индексу восстанавливал из него пустышку, и `git apply`
+    лучшего раунда падал на «already exists».
+    """
+
+    NAMES = ("new.txt", "с пробелом и ю.txt", "src/[x]*.py")
+
+    def status(self):
+        return git(self.root, "status", "--porcelain", "-uall", "--", ".",
+                   ":(exclude).swarm").stdout
+
+    def work(self):
+        """Всё, что агент может сделать с деревом, разом."""
+        for name in self.NAMES:
+            self.create(name, "создано\n")
+        self.create("staged.txt", "в индексе\n")
+        git(self.root, "add", "staged.txt")
+        (self.root / "src" / "existing.py").unlink()
+        (self.root / "tests" / "test_existing.py").write_text("правка\n")
+        git(self.root, "add", "tests/test_existing.py")
+        (self.root / "blob.bin").write_bytes(b"\x00\x01\xff" * 40)
+        (self.root / "no_eol.txt").write_bytes(b"one\r\ntwo")
+        self.state.work_diff()
+
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): p.read_bytes()
+                for p in self.root.rglob("*")
+                if p.is_file()
+                and p.relative_to(self.root).parts[0] not in (".git", ".swarm")}
+
+    def test_revert_leaves_no_trace_of_created_files(self):
+        self.work()
+        self.loop.revert()
+        self.assertEqual(self.status(), "")
+        for name in (*self.NAMES, "staged.txt", "blob.bin", "no_eol.txt"):
+            self.assertFalse((self.root / name).exists(), name)
+        self.assertIn("def old()",
+                      (self.root / "src" / "existing.py").read_text())
+
+    def test_saved_patch_round_trips(self):
+        git(self.root, "config", "diff.noprefix", "true")
+        self.work()
+        before = self.snapshot()
+        patch = gitops.work_patch(self.loop)
+        self.loop.revert()
+        self.assertTrue(self.loop._apply_patch(patch))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_patch_skips_operator_dirt(self):
+        """Чужую правку revert не сносит — повторно накладывать её нельзя."""
+        self.create("src/existing.py", "правка оператора\n")
+        self.loop.pre_existing = set(self.state.changed_files())
+        self.create("new.txt", "агент\n")
+        patch = gitops.work_patch(self.loop)
+        self.loop.revert()
+        self.assertTrue(self.loop._apply_patch(patch))
+        self.assertEqual((self.root / "new.txt").read_text(), "агент\n")
+
+    def test_file_replaced_by_directory(self):
+        (self.root / "src" / "existing.py").unlink()
+        self.create("src/existing.py/inner.py")
+        self.state.work_diff()
+        self.loop.revert()
+        self.assertEqual(self.status(), "")
+        self.assertTrue((self.root / "src" / "existing.py").is_file())
+
+    def test_unborn_head(self):
+        git(self.root, "update-ref", "-d", "HEAD")
+        git(self.root, "rm", "-r", "-q", "--cached", ".")
+        self.loop.pre_existing = set(self.state.changed_files())
+        self.create("new.txt", "агент\n")
+        patch = gitops.work_patch(self.loop)
+        self.loop.revert()
+        self.assertFalse((self.root / "new.txt").exists())
+        self.assertTrue(self.loop._apply_patch(patch))
+        self.assertEqual((self.root / "new.txt").read_text(), "агент\n")
 
 
 class TestCommitMatchesReview(GitCase):

@@ -300,6 +300,36 @@ def scope_check(loop: LoopLike, task: dict[str, Any],
                       unexpected=bad, protected=touched_tests)
     return ok, bad, touched_tests
 
+def _agent_changes(loop: LoopLike) -> list[str]:
+    """Изменённое агентом: без чужой грязи и владений петли."""
+    untouchable: set[str] = (getattr(loop, "pre_existing", set())
+                             | getattr(loop, "run_dirt", set()))
+    return [p for p in loop.state.changed_files()
+            if p not in untouchable and not state_mod.owned_by_loop(p)]
+
+def _has_head(loop: LoopLike) -> bool:
+    return loop.sh(["git", "rev-parse", "-q", "--verify",
+                    "HEAD"]).returncode == 0
+
+def work_patch(loop: LoopLike) -> bytes:
+    """Патч работы агента для восстановления после `revert`.
+
+    Не `work_diff`: тот для ревьюера. Здесь нужны бинарное содержимое,
+    байты без перекодировки переводов строк, сравнение с HEAD (а не с
+    индексом) и ровно те файлы, которые снесёт `revert`.
+    """
+    changed = _agent_changes(loop)
+    if not changed:
+        return b""
+    loop.state.git("add", "-A", "-N")
+    base = "HEAD" if _has_head(loop) else loop.sh(
+        ["git", "hash-object", "-t", "tree", os.devnull]).stdout.strip()
+    return subprocess.run(
+        ["git", "--literal-pathspecs", "diff", "--binary", "--no-ext-diff",
+         "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base,
+         "--", *changed],
+        cwd=loop.state.root, capture_output=True, check=True).stdout
+
 def revert(loop: LoopLike) -> list[str]:
     """Откат работы агента, включая СОЗДАННЫЕ файлы.
 
@@ -309,25 +339,30 @@ def revert(loop: LoopLike) -> list[str]:
     поимённо то, что реально изменено, — по всему дереву не метём,
     чтобы не задеть чужое.
     """
-    untouchable: set[str] = (getattr(loop, "pre_existing", set())
-                             | getattr(loop, "run_dirt", set()))
-    changed = [p for p in loop.state.changed_files()
-               if p not in untouchable and not state_mod.owned_by_loop(p)]
+    changed = _agent_changes(loop)
     if not changed:
         return []
-    tracked: list[str] = []
-    untracked: list[str] = []
+    # Решает HEAD, а не индекс: после `add -N` созданный файл «отслеживаем»,
+    # и checkout из индекса оставлял бы вместо него пустышку.
+    in_head: set[str] = set()
+    if _has_head(loop):
+        listing = loop.sh(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"])
+        # Пустой список из-за сбоя git означал бы «удалить всё изменённое».
+        listing.check_returncode()
+        in_head = set(listing.stdout.split("\0"))
+    # Сначала удаление: созданный файл может занимать место каталога из HEAD.
     for path in changed:
-        probe = loop.sh(["git", "ls-files", "--error-unmatch", path])
-        (tracked if probe.returncode == 0 else untracked).append(path)
-    if tracked:
-        loop.sh(["git", "checkout", "--", *tracked])
-    for path in untracked:
-            # intent-to-add уже мог зарегистрировать файл в индексе
-        loop.sh(["git", "rm", "-f", "--quiet", "--ignore-unmatch", path])
+        if path in in_head:
+            continue
+        loop.sh(["git", "--literal-pathspecs", "rm", "-f", "--quiet",
+                 "--ignore-unmatch", "--", path])
         target = loop.state.root / path
-        if target.exists():
+        if target.is_symlink() or target.is_file():
             target.unlink()
+    restore = [p for p in changed if p in in_head]
+    if restore:
+        loop.sh(["git", "--literal-pathspecs", "checkout", "-q", "HEAD",
+                 "--", *restore])
     return changed
 
 def commit(loop: LoopLike, task: dict[str, Any]) -> str | None:
@@ -407,7 +442,7 @@ def cleanup(loop: LoopLike, task: dict[str, Any], reason: str) -> str | None:
         return None
     return label
 
-def _apply_patch(loop: LoopLike, diff_text: str) -> bool:
+def _apply_patch(loop: LoopLike, diff_text: str | bytes) -> bool:
     """Вернуть worktree к сохранённому лучшему состоянию.
 
     Код возврата `git apply` обязан проверяться. Здесь работа уже
@@ -418,9 +453,11 @@ def _apply_patch(loop: LoopLike, diff_text: str) -> bool:
     """
     if not diff_text.strip():
         return True
-    r = subprocess.run(["git", "apply", "-"], cwd=loop.state.root,
-                       input=diff_text, text=True, capture_output=True,
+    data = diff_text.encode() if isinstance(diff_text, str) else diff_text
+    r = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"],
+                       cwd=loop.state.root, input=data, capture_output=True,
                        check=False)
     if r.returncode != 0:
-        loop.state.log("restore_failed", stderr=(r.stderr or "").strip()[:300])
+        stderr = (r.stderr or b"").decode(errors="replace")
+        loop.state.log("restore_failed", stderr=stderr.strip()[:300])
     return r.returncode == 0

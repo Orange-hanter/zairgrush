@@ -403,9 +403,11 @@ class SwarmState:
         модуль» гарантированно выжигала лимит итераций с ложным диагнозом
         «слишком крупная».
         """
-        out = self.git("status", "--porcelain", "-uall").stdout
-        return [line[3:].strip().strip('"') for line in out.splitlines()
-                if line[3:].strip()]
+        # -z: иначе не-ASCII и пробелы приходят в кавычках с escape-кодами;
+        # --no-renames: переименование — это удаление плюс создание.
+        out = self.git("status", "--porcelain", "-z", "--no-renames",
+                       "-uall").stdout
+        return [entry[3:] for entry in out.split("\0") if entry[3:]]
 
     def work_diff(self) -> str:
         """Дифф работы агента, включая СОЗДАННЫЕ файлы.

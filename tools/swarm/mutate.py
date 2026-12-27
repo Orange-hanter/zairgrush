@@ -711,6 +711,36 @@ MUTATIONS = [
      "    raw_diff = agents.work_diff() if batch_diff is None else batch_diff",
      "    raw_diff = agents.work_diff()",
      "test_review_failure"),
+    # --- откат и восстановление лучшего раунда (RSF-001) ---
+    ("откат: принадлежность снова решает индекс, а не HEAD",
+     "swarm/gitops.py",
+     '''        in_head = set(listing.stdout.split("\\0"))''',
+     '''        in_head = set(changed)''',
+     "test_git_integration"),
+    ("откат: патч лучшего раунда без бинарного содержимого",
+     "swarm/gitops.py",
+     '"diff", "--binary", "--no-ext-diff",',
+     '"diff", "--no-ext-diff",',
+     "test_git_integration"),
+    ("откат: в патч попадает чужая грязь",
+     "swarm/gitops.py",
+     '''    changed = _agent_changes(loop)
+    if not changed:
+        return b""''',
+     '''    changed = loop.state.changed_files()
+    if not changed:
+        return b""''',
+     "test_git_integration"),
+    ("откат: патч лучшего раунда не сохраняется на диск",
+     "swarm/loop.py",
+     "        path.write_bytes(patch)\n",
+     "",
+     "test_review_failure"),
+    ("статус: имена файлов снова читаются в кавычках git",
+     "swarm/state.py",
+     '"status", "--porcelain", "-z", "--no-renames",',
+     '"status", "--porcelain", "--no-renames",',
+     "test_git_integration"),
 ]
 
 

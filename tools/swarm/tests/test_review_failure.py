@@ -965,6 +965,79 @@ class TestRestoreFailureIsFatal(RepoCase):
         self.assertIn("42", (self.root / "mod.py").read_text())
 
 
+class TestRollbackToBestRound(RepoCase):
+    """RSF-001: лучший раунд с СОЗДАННЫМ файлом переживает откат."""
+
+    TASK = {"id": "r1", "title": "t", "spec": "s", "acceptance": ["ок"],
+            "paths": ["mod.py", "new.txt"], "type": "feature",
+            "status": "pending", "deps": []}
+
+    class Agents:
+        """Раунд 2 хуже раунда 1; дальше всё одобрено."""
+
+        last_review_failure = None
+
+        def __init__(self, root):
+            self.root, self.implemented, self.reviews = root, 0, 0
+            self.seen = []
+
+        def implement(self, task, feedback, iteration):
+            self.implemented += 1
+            new = self.root / "new.txt"
+            if self.implemented == 3 and new.exists():
+                self.seen.append(new.read_text())
+            new.write_text(f"раунд {self.implemented}\n")
+            return {"status": "done", "summary": "готово"}
+
+        def review(self, *a, **kw):
+            self.reviews += 1
+            count = {1: 1, 2: 2}.get(self.reviews, 0)
+            return {"verdict": "request_changes" if count else "approve",
+                    "findings": [{"severity": "major",
+                                  "category": "tests" if i else "style",
+                                  "confidence": 0.9, "issue": f"дефект {i}"}
+                                 for i in range(count)],
+                    "analysis": "разобрал дифф целиком и сверился со спецификацией",
+                    "summary": "разбор результата раунда по существу"}
+
+        def repo_map(self, task):
+            return None
+
+        def commit_message(self, task, diff):
+            return "r1: правка"
+
+    def _loop(self):
+        self.state.save_tasks({"goal": "цель", "tasks": [dict(self.TASK)]})
+        self.agents = self.Agents(self.root)
+        return lp.Loop(self.state, {"gate_command": ["true"],
+                                    "confirmations": 1}, self.agents)
+
+    def test_created_file_is_restored(self):
+        self.assertEqual(self._loop().run_task(dict(self.TASK)), "done")
+        self.assertEqual(self.agents.seen, ["раунд 1\n"])
+
+    def test_failed_restore_keeps_patch_and_clean_tree(self):
+        loop = self._loop()
+        real = loop._apply_patch
+        loop._apply_patch = lambda patch: real("diff --git broken\n")
+        self.assertEqual(loop.run_task(dict(self.TASK)), "blocked")
+
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "-uall", "--", ".",
+             ":(exclude).swarm"],
+            cwd=self.root, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(status, "")
+        (patch,) = (self.state.dir / "log").glob("r1-i1-best-*.patch")
+        task = self.state.load_tasks()["tasks"][0]
+        self.assertIn(str(patch), task["diagnosis"])
+        self.assertNotIn("потеряна", task["diagnosis"])
+        (question,) = [q for q in self.state.questions()
+                       if q["qkind"] == "restore_failed"]
+        self.assertIn(str(patch), question["question"])
+        subprocess.run(["git", "apply", str(patch)], cwd=self.root, check=True)
+        self.assertEqual((self.root / "new.txt").read_text(), "раунд 1\n")
+
+
 pl = _load("planner")
 
 

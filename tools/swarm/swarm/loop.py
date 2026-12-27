@@ -37,6 +37,7 @@ import engines  # noqa: E402 — константы движков/плеч, к�
 import gitops  # noqa: E402
 import memory as memory_mod  # noqa: E402
 import obs  # noqa: E402
+import pathsafe  # noqa: E402
 import pyindex  # noqa: E402
 import spending  # noqa: E402
 import tester as tester_mod  # noqa: E402
@@ -248,7 +249,7 @@ class Loop:
     def cleanup(self, task: dict[str, Any], reason: str) -> str | None:
         return gitops.cleanup(self, task, reason)
 
-    def _apply_patch(self, diff_text: str) -> bool:
+    def _apply_patch(self, diff_text: str | bytes) -> bool:
         return _git_apply_patch(self, diff_text)
 
     def _review_with_quota_wait(
@@ -1193,6 +1194,7 @@ class Loop:
                     findings=len(findings),
                     round=iteration,
                     diff=work,
+                    patch=gitops.work_patch(self),
                     items=list(findings),
                 )
             elif (
@@ -1213,15 +1215,23 @@ class Loop:
                     f"    регресс: {len(findings)} находок против "
                     f"{best['findings']} в раунде {best['round']} — откат"
                 )
+                # Копия на диске ДО отката: откат сносит единственную.
+                saved = self._save_patch(tid, best["round"], best["patch"])
                 self.revert()
-                if not self._apply_patch(best["diff"]):
-                    # Работа снесена, восстановить не удалось. Коммитить
-                    # тут нечего, и делать вид, что откат состоялся, нельзя.
+                if not self._apply_patch(best["patch"]):
+                    # Дерево возвращено к старту задачи (apply атомарен),
+                    # коммитить нечего, и делать вид, что откат состоялся,
+                    # нельзя.
                     diagnosis = (
                         "откат к лучшему раунду не состоялся: "
-                        "git apply отверг сохранённый дифф, работа "
-                        "раунда потеряна. Смотри restore_failed в "
-                        "журнале и переоткрой задачу заново"
+                        "git apply отверг сохранённый дифф, "
+                        + (
+                            f"патч лучшего раунда сохранён в {saved}"
+                            if saved
+                            else "а сохранить патч не удалось — работа "
+                            "раунда потеряна"
+                        )
+                        + ". Смотри restore_failed в журнале"
                     )
                     qid = self.state.ask(
                         tid, "restore_failed", diagnosis, round=iteration
@@ -1397,6 +1407,21 @@ class Loop:
         )
         self.ui(f"    эскалация [{qid}]: {diagnosis}")
         return "blocked"
+
+    def _save_patch(self, task_id: str, round_no: Any, patch: bytes) -> str | None:
+        """Патч лучшего раунда в `.swarm/log/`; None — сохранить некуда."""
+        # time_ns: повторный прогон задачи не затирает прежний патч.
+        rel = (
+            f"log/{pathsafe.safe_filename(task_id)}-"
+            f"i{round_no}-best-{time.time_ns()}.patch"
+        )
+        if pathsafe.escapes_root(self.state.dir, rel):
+            self.ui(f"    патч не сохранён: {rel} выходит за пределы состояния")
+            return None
+        path = self.state.dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(patch)
+        return str(path)
 
     def _defer_review(
         self, task: dict[str, Any], iteration: int, report: dict[str, Any]
