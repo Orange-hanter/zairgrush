@@ -32,6 +32,7 @@ if _HERE not in sys.path:
 import ambient  # noqa: E402 — каталог добавлен строкой выше
 import batchreview  # noqa: E402
 import board  # noqa: E402
+import closecheck  # noqa: E402
 import duel  # noqa: E402
 import engines  # noqa: E402 — константы движков/плеч, кругов импорта нет
 import gitops  # noqa: E402
@@ -1095,6 +1096,11 @@ class Loop:
                 why_now = batchreview.immediate_reason(
                     self.config, task, self.state.work_diff()
                 )
+                if why_now is None and closecheck.declared_unmet(
+                        self.config, task, report):
+                    # В пакете отметки не сверяются: заявленное невыполнение
+                    # закрылось бы молча.
+                    why_now = "acceptance_declared"
                 if why_now is None:
                     return self._defer_review(task, iteration, report)
                 if why_now not in ("no_milestone", "mode"):
@@ -1167,6 +1173,10 @@ class Loop:
             verdict = dict(verdict, findings=findings)
             if raw_findings and not findings and verdict["verdict"] != "blocked":
                 verdict["verdict"] = "approve"
+            verdict = closecheck.on_verdict(
+                self, task, verdict, report, iteration, was_confirmation
+            )
+            findings = verdict["findings"]
             intent, mechanical = classify_findings(findings)
             # Отпечаток отревьюенного состояния: по нему `decide` считает
             # подтверждения, а история позволяет отличить «второй голос по
@@ -1309,6 +1319,7 @@ class Loop:
                     commit=sha,
                     exit_code=code,
                     no_change_needed=report.get("status") == "no_change_needed",
+                    **closecheck.done_fields(self, task, verdict, report),
                 )
                 self.ui(
                     f"    done (итерация {iteration})"

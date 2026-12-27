@@ -20,6 +20,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote  # noqa: E402
+import closecheck  # noqa: E402
 import modlock  # noqa: E402
 import orconfig  # noqa: E402
 import parsing as parsing_mod  # noqa: E402
@@ -307,6 +308,11 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
     if agents.config.get("review_blast"):
         blast = _blast_note_for(agents, task, diff, iteration) or ""
     schema = (SCHEMAS / "verdict-v1.schema.json").read_text()
+    # Пакетное ревью отметок не спрашивает: сверять их там некому.
+    check = closecheck.enabled(agents.config) and batch_diff is None
+    ids = [i for i, _ in closecheck.items(task)] if check else None
+    if check:
+        schema = closecheck.extend_schema(schema, "verdict")
     # Самый дорогой вызов системы шёл в обход слоя живости: голый
     # subprocess.run с жёстким таймаутом, который не отличал «думает»
     # от «завис», а по истечении ронял исключением всю очередь.
@@ -329,7 +335,8 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
                            and wants_verification(agents, task)),
         verify_results=verify_results,
         memory=promptbuilder.norms_for(agents, task), lens=lens,
-        retry_note=retry_note, boundary_note=note or "", blast=blast)
+        retry_note=retry_note, boundary_note=note or "", blast=blast,
+        acceptance_check=check)
     # sha1[:12] стабильных частей — не для секретности, а как отпечаток
     # (Feature 4): мутация «неизменного» блока меняет rules_sha ровно
     # так же, как мутация кода меняет sha256 в condense_diff — метрика
@@ -440,7 +447,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
     if not isinstance(verdict, dict):
         verdict = salvage(agents, task, iteration, call.raw_stream)
         salvaged = verdict is not None
-    valid = agents.loop_mod.validate_verdict(verdict)
+    valid = agents.loop_mod.validate_verdict(verdict, ids)
     # AUD-003: вызов без вердикта различим в метрике — отказ провайдера не
     # штрафует руку в «мажорах на доллар», невалидный ответ модели штрафует.
     failure: str | None = None
@@ -488,7 +495,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         # с байт-в-байт прежним промптом, и модель второй раз угадывала,
         # чего от неё хотят. На E13 два отказа из пяти были заглушкой
         # (`analysis: "Test"`), а три — вердиктом, сложенным в одно поле.
-        problem = agents.loop_mod.verdict_problem(verdict) if verdict is not None \
+        problem = agents.loop_mod.verdict_problem(verdict, ids) if verdict is not None \
             else "структурный вывод не заполнен: полей вердикта нет вовсе"
         return review(agents, task, gate_tail, iteration, attempt=2,
                            verify_results=verify_results,

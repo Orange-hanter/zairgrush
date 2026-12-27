@@ -21,6 +21,7 @@ _HERE = str(HERE)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import closecheck  # noqa: E402
 import engines  # noqa: E402
 import gitguard  # noqa: E402
 import modlock  # noqa: E402
@@ -92,6 +93,8 @@ def implement(
     )
     work = str(getattr(agents, "work_root", None) or agents.state.root)
     schema = report_schema() if kind == "claude" else ""
+    if schema and closecheck.enabled(agents.config):
+        schema = closecheck.extend_schema(schema, "report")
     # Разборщик потока и способ достать отчёт — свойства ДВИЖКА, а не
     # роли: у kimi финальный JSON лежит в assistant-событии, у claude —
     # в конверте финального result-события (тот же путь, которым живёт

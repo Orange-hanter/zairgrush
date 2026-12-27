@@ -107,6 +107,7 @@ KNOWN_CONFIG_KEYS = frozenset(
         "confirm_model_pool",
         "confirm_effort_pool",
         "confirm_lens",
+        "acceptance_check",
         "triage",
         "triage_arm",
         "doc_skip_max_lines",
@@ -444,7 +445,8 @@ EPILOG = """
 
 тонкая настройка — swarm.toml в корне репозитория: гейт, бюджеты, пулы
 моделей ревьюера, память E9, эксперименты ([experiments] memory|skeleton),
-confirm_lens, board_open/board_port, cod_doc_url (ссылки доски в cod-doc).
+confirm_lens, acceptance_check (отметка на каждый пункт приёмки),
+board_open/board_port, cod_doc_url (ссылки доски в cod-doc).
 Опечатку в имени ключа петля назовёт при старте; примеры значений — в
 руководстве оператора (08-док).
 
