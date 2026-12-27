@@ -650,6 +650,13 @@ class TestRunFacts(unittest.TestCase):
             round(sum(p["cost"] for p in phases.values()), 2), board["total"]
         )
 
+    def test_timeline_keeps_journal_order_within_a_second(self):
+        ts = "2026-12-27T10:00:00+00:00"
+        rows = [{"task": "t", "phase": "gate", "dur_s": 0.0, "ts": ts},
+                {"task": "t", "phase": "review", "dur_s": 0.3, "ts": ts}]
+        self.assertEqual([s["phase"] for s in bd._timeline(rows)],
+                         ["gate", "review"])
+
     def test_timeline_places_a_phase_by_its_duration(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_root(
