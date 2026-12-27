@@ -194,7 +194,12 @@ def pass_env(config: dict[str, Any]) -> list[str]:
 
 
 def base_url(config: dict[str, Any]) -> str:
-    return str(_table(config).get("base_url", DEFAULT_BASE_URL)).rstrip("/")
+    """Адрес, на который уходят ключ и код; небезопасный — отказ."""
+    url = _table(config).get("base_url", DEFAULT_BASE_URL)
+    if not _safe_url(url):
+        msg = "[openrouter]: base_url — https:// (http — только localhost)"
+        raise engines.EngineError(msg)
+    return str(url).rstrip("/")
 
 
 def model(config: dict[str, Any], slug: str) -> ModelSpec:

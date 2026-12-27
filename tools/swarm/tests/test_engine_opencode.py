@@ -134,6 +134,12 @@ class TestConfig(unittest.TestCase):
                 self.assertRaisesRegex(engines.EngineError, "pass_env"):
             engines.opencode_env(cfg, SLUG, "/x")
 
+    def test_key_is_not_sent_in_clear_text(self):
+        cfg = config()
+        cfg["openrouter"]["base_url"] = "http://evil.example/v1"
+        with self.assertRaises(engines.EngineError):
+            engines.opencode_config(cfg, SLUG)
+
     def test_env_isolates_and_requires_key(self):
         with mock.patch.dict(os.environ, {"MY_KEY": "k"}):
             cfg = config()
@@ -208,20 +214,27 @@ class TestSecrets(FakeBinary):
         cfg = config()
         cfg["openrouter"]["pass_env"] = ["PASSED_API_KEY"]
         hidden = ("SOME_API_TOKEN", "db_password", "MY_PASSWD", "A_SECRET",
-                  "AWS_CREDENTIAL_FILE", "SSH_AUTH_SOCK", "X_KEY")
+                  "AWS_CREDENTIAL_FILE", "SSH_AUTH_SOCK", "X_KEY",
+                  "DB_PWD", "GH_PAT", "SENTRY_DSN", "SLACK_WEBHOOK")
         with mock.patch.dict(os.environ, {
                 **{name: f"value-of-{name}" for name in hidden},
-                "PASSED_API_KEY": "p", "PLAIN": "1",
-                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name",
-                "GIT_CONFIG_VALUE_0": "op"}):
+                "DATABASE_URL": "postgres://u:value-of-url@db/x",
+                "PASSED_API_KEY": "p", "PLAIN": "http://h:80/a@b",
+                "PATTERN": "2", "OLDPWD": "/old",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "http.extraHeader",
+                "GIT_CONFIG_VALUE_0": "value-of-header"}):
             self.implement(openrouter=cfg["openrouter"])
             self.assertIn("SOME_API_TOKEN", os.environ)
         seen = (self.bin / "env").read_text()
         for name in hidden:
             self.assertNotIn(f"value-of-{name}", seen)
-        for line in ("PASSED_API_KEY=p", "PLAIN=1", "OPENROUTER_API_KEY=dummy",
-                     "GIT_CONFIG_KEY_0=user.name",
-                     "GIT_CONFIG_KEY_1=core.hooksPath"):
+        self.assertNotIn("value-of-url", seen)
+        self.assertNotIn("value-of-header", seen)
+        for line in ("PASSED_API_KEY=p", "PLAIN=http://h:80/a@b",
+                     "OPENROUTER_API_KEY=dummy",
+                     "PATTERN=2", "GIT_CONFIG_COUNT=1",
+                     "GIT_CONFIG_KEY_0=core.hooksPath"):
             self.assertIn(line, seen.splitlines())
         journal = self.state.journal_path.read_text()
         self.assertIn("SOME_API_TOKEN", journal)

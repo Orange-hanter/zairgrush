@@ -6,6 +6,7 @@ agents.py: функции получают объект Agents первым ар
 import ast
 import contextlib
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -118,7 +119,9 @@ def implement(
         )
         # Пока идёт вызов — единственная запись о происходящем: метрика
         # появится только после (state.phase).
-        guard = gitguard.for_call(agents.state, agents.config, work)
+        guard = gitguard.for_call(
+            agents.state, agents.config, work,
+            {**os.environ, **start_kw.get("env", {})})
         if guard:
             start_kw["env"] = {**start_kw.get("env", {}), **guard}
         with agents.state.phase("implement", task["id"], iter=iteration,

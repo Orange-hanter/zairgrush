@@ -196,8 +196,10 @@ CLI-движки) петля подключает хук `reference-transaction`
 **Движок `opencode`: git и секреты.** Из git разрешены только `status`,
 `diff`, `log`, `show`, `blame`, `ls-files`, `grep`, `rev-parse` и `add`.
 Переменные окружения, в имени которых есть `KEY`, `TOKEN`, `SECRET`,
-`PASSWORD`, `PASSWD`, `CREDENTIAL` или `AUTH` (сюда попадают и
-`SSH_AUTH_SOCK`, `GIT_AUTHOR_NAME`), процессу не передаются; в журнал идут
+`PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `WEBHOOK`, `DSN`, окончание
+`PAT` или `PWD`, настройки `GIT_CONFIG_*` (сюда попадают и
+`SSH_AUTH_SOCK`, `GIT_AUTHOR_NAME`), и адреса с паролем внутри
+(`DATABASE_URL`) процессу не передаются; в журнал идут
 только их имена (`env_scrubbed`). Нужное тестам исполнителя перечисляется
 явно, гейт получает окружение целиком:
 

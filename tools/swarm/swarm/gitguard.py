@@ -24,6 +24,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping  # noqa: TC003 — плоские модули без TYPE_CHECKING
 from typing import Any
 
 _HERE = str(pathlib.Path(__file__).resolve().parent)
@@ -60,13 +61,15 @@ def install(state_dir: str | pathlib.Path) -> pathlib.Path:
     return hooks
 
 
-def env(work_root: str | pathlib.Path,
-        hooks_dir: str | pathlib.Path) -> dict[str, str]:
+def env(work_root: str | pathlib.Path, hooks_dir: str | pathlib.Path,
+        inherited: Mapping[str, str | None] | None = None) -> dict[str, str]:
+    """`inherited` — окружение процесса, если оно не равно нашему."""
     gitdir = subprocess.run(
         ["git", "rev-parse", "--absolute-git-dir"], cwd=work_root,
         capture_output=True, text=True, check=True, timeout=30).stdout.strip()
     # Дописываем после настроек оператора, а не затираем их.
-    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    base = os.environ if inherited is None else inherited
+    n = int(base.get("GIT_CONFIG_COUNT") or 0)
     return {
         "GIT_CONFIG_COUNT": str(n + 1),
         f"GIT_CONFIG_KEY_{n}": "core.hooksPath",
@@ -76,13 +79,15 @@ def env(work_root: str | pathlib.Path,
 
 
 def for_call(state: Any, config: dict[str, Any],
-             work_root: str | pathlib.Path) -> dict[str, str]:
+             work_root: str | pathlib.Path,
+             inherited: Mapping[str, str | None] | None = None,
+             ) -> dict[str, str]:
     """Добавка к окружению одного вызова исполнителя; пусто — без стража."""
     if config.get("git_guard", True) is False:
         return {}
     try:
         hooks = install(state.dir)
-        out = env(work_root, hooks)
+        out = env(work_root, hooks, inherited)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log.warning("git-страж не установлен, работаем без него", exc_info=True)
         state.log("guard_failed", reason=str(e)[:300])

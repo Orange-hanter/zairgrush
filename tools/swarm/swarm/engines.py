@@ -406,7 +406,11 @@ _OPENCODE_ALLOWED_GIT = (
 )
 # Команды сторонней модели не должны видеть ключи оператора.
 _SECRET_NAME = re.compile(
-    "KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH", re.IGNORECASE)
+    "KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|WEBHOOK|DSN"
+    # Настройки git из окружения несут http.extraHeader с токеном.
+    r"|(?:^|_)PAT$|(?<!^OLD)(?<!^)PWD$|^GIT_CONFIG_", re.IGNORECASE)
+# DATABASE_URL и подобные: имя обычное, пароль внутри адреса.
+_URL_PASSWORD = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
 
 
 def openrouter_model(
@@ -476,10 +480,9 @@ def _scrubbed(config: dict[str, Any]) -> dict[str, None]:
     """Унаследованные переменные, похожие на секрет: None — убрать."""
     keep = set(orconfig.pass_env(config))
     return {
-        name: None for name in os.environ
-        if _SECRET_NAME.search(name) and name not in keep
-        # Имя настройки git, не секрет; без него GIT_CONFIG_COUNT ломает git.
-        and not re.fullmatch(r"GIT_CONFIG_KEY_\d+", name)
+        name: None for name, value in os.environ.items()
+        if (_SECRET_NAME.search(name) or _URL_PASSWORD.search(value))
+        and name not in keep
     }
 
 
