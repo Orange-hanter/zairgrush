@@ -35,6 +35,11 @@ SW = pathlib.Path(__file__).resolve().parent
 # (имя, файл, было, стало, чем обязана ловиться)
 MUTATIONS = [
     # --- RSF-017: продолжение из стэша ---
+    ("из стэша: после стопа по бюджету задачу не продолжить",
+     "swarm/cliexplain.py",
+     '        resumable = task["status"] == "pending" and getattr(',
+     '        resumable = False and getattr(',
+     "test_resume_stash"),
     ("из стэша: применяется до baseline-гейта",
      "swarm/loop.py",
      """        ok, tail = self.gate(task)

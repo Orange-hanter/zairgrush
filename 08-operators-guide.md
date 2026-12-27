@@ -1403,7 +1403,7 @@ blocked/ask_user, разбирайте инбокс; `12` — остановка
 петля её не применяет. Продолжить задачу из сохранённой работы:
 
 ```sh
-swarm --root . retry v3st --from-stash
+swarm --root . retry v3st --from-stash      # и после стопа по бюджету или квоте
 swarm --root . answer q1 "…" --from-stash   # если ждёт вопрос
 ```
 

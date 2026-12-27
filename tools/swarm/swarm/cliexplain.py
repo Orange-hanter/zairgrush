@@ -340,9 +340,11 @@ def _next_steps(task: dict[str, Any], root: str) -> list[tuple[str, str]]:
     if task.get("status") == "blocked":
         steps.append((f'{pre} retry {task["id"]} --note "…"',
                       "вернуть в очередь с указанием, что сделать иначе"))
-        if task.get("stash"):
-            steps.append((f"{pre} retry {task['id']} --from-stash",
-                          "продолжить сохранённую работу, а не писать заново"))
+    if (task.get("status") in ("blocked", "pending") and task.get("stash")
+            and not task.get("resume_stash")):
+        steps.append((f"{pre} retry {task['id']} --from-stash",
+                      "продолжить сохранённую работу, а не писать заново"))
+    if task.get("status") == "blocked":
         if task.get("reason") in ("escalate_max", "max_iterations"):
             steps.append((f'{pre} plan --goal "…"', WHY_SPLIT))
     if task.get("status") == "done" and task.get("commit"):
@@ -421,7 +423,10 @@ def cmd_retry(args: argparse.Namespace) -> int:
         # гейта, отказ по квоте, сетевой сбой). Без этого выхода задача
         # застревала навсегда: ready_tasks берёт только pending, а retry
         # требовал blocked.
-        if task["status"] not in ("blocked", "in_progress"):
+        # pending со стэшем — стоп по бюджету или квоте (FAC-018).
+        resumable = task["status"] == "pending" and getattr(
+            args, "from_stash", False)
+        if task["status"] not in ("blocked", "in_progress") and not resumable:
             print(f"задача {args.task} в статусе {task['status']}, "
                   f"возвращать нечего", file=sys.stderr)
             return 2
