@@ -5,6 +5,7 @@
 она определяет, когда петля дёргает человека, — а это самое дорогое
 действие системы.
 """
+import functools
 import importlib.util
 import pathlib
 import sys
@@ -141,6 +142,10 @@ class _FakeState:
     """Минимальное состояние для сквозных прогонов run_task."""
 
     root = "."
+
+    @functools.cached_property
+    def dir(self):
+        return pathlib.Path(tempfile.mkdtemp())
 
     def changed_files(self):
         return []
@@ -596,6 +601,7 @@ class TestConfirmDoesNotConsumeBudget(unittest.TestCase):
             def work_diff(self):
                 return ""
             root = "."
+            dir = pathlib.Path(tempfile.mkdtemp())
 
             def set_status(self, *a, **k):
                 self.last = (a, k)

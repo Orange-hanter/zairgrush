@@ -1755,6 +1755,8 @@ function card(t) {
   if (t.iterations) bits.push(`<span>раундов ${esc(t.iterations)}</span>`);
   const chips = sevChips(sevCount(allFindings(t)));
   if (chips) bits.push(`<span>${chips}</span>`);
+  if (t.status === 'done' && Array.isArray(t.open_findings) && t.open_findings.length)
+    bits.push(`<span>открытых находок <b>${t.open_findings.length}</b></span>`);
   if (t._patch) {
     const d = diffTotals(diffOf(t));
     bits.push(`<span><span class="add">+${d.add}</span> <span class="del">−${d.del}</span></span>`);

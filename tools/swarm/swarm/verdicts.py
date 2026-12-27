@@ -340,8 +340,11 @@ def decide(round_no: int, verdict: dict[str, Any],
     # самого с прошлым) объявляло несходимость там, где исполнитель ещё
     # ничего не менял. Расхождение на одном диффе ловит и называет
     # _reviewers_disagreed, здесь ему делать нечего.
-    prev = (None if confirming else next(
-        (r for r in reversed(history) if not r.get("confirming")), None))
+    # Доводка (RSF-011) — не исправление: с ней не сравнивают ни в ту, ни в
+    # другую сторону, иначе одобренная задача уходит в эскалацию.
+    prev = (None if confirming or verdict.get("polish") else next(
+        (r for r in reversed(history)
+         if not (r.get("confirming") or r.get("polish"))), None))
     if prev:
         same_class = ({f.get("category") for f in findings}
                       == set(prev.get("categories") or []))

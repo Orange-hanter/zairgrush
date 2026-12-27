@@ -31,6 +31,7 @@ DYNAMIC: dict[tuple[tuple[str, ...], str], str] = {
     (("replan",), "task"): "tasks",
     (("why",), "task"): "tasks",
     (("report",), "task"): "tasks",
+    (("findings",), "task"): "tasks",
     # retry возвращает в очередь только заблокированное (cmd_retry).
     (("retry",), "task"): "tasks:blocked",
     (("task", "split"), "id"): "tasks",

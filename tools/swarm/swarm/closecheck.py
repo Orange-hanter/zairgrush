@@ -3,7 +3,8 @@
 
 Пункты `task["acceptance"]` нумерует оркестратор: A1, A2, … Отметки
 ревьюера и отчёт исполнителя сравниваются здесь: ревьюер отчёта не видит.
-При выключенном ключе ни промпты, ни схемы, ни петля не меняются.
+При выключенном ключе ни промпты, ни схемы не меняются. Реестр находок
+(findings.py) от ключа не зависит.
 """
 import json
 import pathlib
@@ -15,8 +16,9 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-import pathsafe  # noqa: E402 — каталог добавлен строкой выше
-from verdicts import item_id  # noqa: E402
+import findings as ledger  # noqa: E402 — каталог добавлен строкой выше
+import pathsafe  # noqa: E402
+from verdicts import classify_findings, item_id  # noqa: E402
 
 # Порядок — от строгой отметки к мягкой: при повторе id побеждает строгая.
 MET = ("no", "unverifiable", "yes")
@@ -163,11 +165,53 @@ def _evidence(state: Any, evidence: Any) -> tuple[bool, str]:
     return False, ""
 
 
+def _number(value: Any, default: float) -> float:
+    ok = isinstance(value, int | float) and not isinstance(value, bool)
+    return float(value) if ok else default
+
+
 def on_verdict(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
-               report: Any, iteration: int,
-               was_confirmation: bool) -> dict[str, Any]:
-    """Вердикт после сверки: отметки проверены, невыполненное — не approve."""
-    del was_confirmation  # подпись — точка расширения (FAC-011/012)
+               report: Any, iteration: int, was_confirmation: bool, *,
+               diff_sha: str, rounds_left: int,
+               suppressed: list[dict[str, Any]]) -> dict[str, Any]:
+    """Вердикт после сверки приёмки и реестра находок.
+
+    Одобрение с открытой major/blocker — не одобрение; по открытым minor
+    возможна доводка (`polish: true`).
+    """
+    result = _check_acceptance(loop, task, verdict, report, iteration)
+    # Метка только наша: из ответа модели она отключала бы несходимость.
+    result = {k: v for k, v in result.items() if k != "polish"}
+    records = loop.finding_rows = ledger.update(
+        loop.state, task, loop.finding_rows, result, suppressed, iteration, diff_sha,
+        (getattr(loop.agents, "last_tuning", None) or {}).get("model"))
+    if result.get("verdict") != "approve":
+        return result
+    open_rows = [r for r in records if r.get("status") == "open"]
+    serious = [r for r in open_rows if r.get("severity") in ledger.SERIOUS]
+    if serious:
+        loop.state.log("open_major_blocks", task=task["id"], round=iteration,
+                       count=len(serious))
+        return dict(result, verdict="request_changes", findings=serious)
+    limit = _number(loop.config.get("minor_fix_rounds"), 0)
+    if was_confirmation or loop.polish_rounds >= limit or rounds_left <= 0:
+        return result
+    floor = _number(loop.config.get("minor_fix_min_confidence"), 0.7)
+    _, mechanical = classify_findings(open_rows)
+    sure = [r for r in mechanical
+            if _number(r.get("confidence"), -1.0) >= floor]
+    if not sure:
+        return result
+    loop.polish_rounds += 1
+    loop.state.log("polish_round", task=task["id"], round=iteration,
+                   count=len(sure))
+    return dict(result, verdict="request_changes", findings=sure, polish=True)
+
+
+def _check_acceptance(loop: Any, task: dict[str, Any],
+                      verdict: dict[str, Any], report: Any,
+                      iteration: int) -> dict[str, Any]:
+    """Отметки проверены, невыполненное — не approve."""
     if not enabled(loop.config):
         return verdict
     texts = dict(items(task))
@@ -214,14 +258,21 @@ def on_verdict(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
 
 def done_fields(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
                 report: Any) -> dict[str, Any]:
-    """Поля закрытой задачи: пункты с отметками последнего вердикта."""
+    """Поля закрытой задачи: открытые находки и отметки по пунктам."""
     del report  # подпись — точка расширения (FAC-011/012)
+    fields: dict[str, Any] = {}
+    left = ledger.carry(loop.state, task, loop.finding_rows)
+    if left:
+        fields["open_findings"] = [
+            {k: r.get(k)
+             for k in ("fid", "severity", "file", "line", "issue")}
+            for r in left]
     if not enabled(loop.config):
-        return {}
+        return fields
     marks = _marks(verdict)
     # Отдельное поле: `acceptance` как список строк читают все роли, и
     # возврат закрытой задачи в работу не должен их ломать.
-    return {"acceptance_marks": [
+    return {**fields, "acceptance_marks": [
         {"id": key, "text": text,
          "met": marks.get(key, {}).get("met", "unverifiable"),
          "evidence": str(marks.get(key, {}).get("evidence") or "")}

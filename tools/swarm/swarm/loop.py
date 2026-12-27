@@ -35,6 +35,7 @@ import board  # noqa: E402
 import closecheck  # noqa: E402
 import duel  # noqa: E402
 import engines  # noqa: E402 — константы движков/плеч, кругов импорта нет
+import findings as findings_mod  # noqa: E402
 import gitops  # noqa: E402
 import memory as memory_mod  # noqa: E402
 import obs  # noqa: E402
@@ -156,6 +157,8 @@ class Loop:
         self.ui = ui or (lambda *_a, **_k: None)
         self.pre_existing: set[str] = set()  # дерево до старта задачи
         self.run_dirt: set[str] = set()  # дерево до старта ПРОГОНА
+        self.polish_rounds = 0
+        self.finding_rows: list[dict[str, Any]] = []
         self.head_before: str | None = None  # история до старта задачи
         self.state_before: str | None = None  # состояние петли до старта
         # Эталон — один на прогон: задача, ушедшая мимо проверки, не
@@ -689,6 +692,8 @@ class Loop:
 
     def _run_task(self, task: dict[str, Any]) -> str:
         tid = task["id"]
+        self.polish_rounds = 0  # доводки по minor — счёт на задачу (RSF-011)
+        self.finding_rows = findings_mod.task_rows(self.state, tid)
         self.ui(f"=== {tid}: {task['title']}")
         self.state.set_status(tid, "in_progress")
         # Всё, что уже лежало в дереве, работой агента не является и
@@ -1176,16 +1181,19 @@ class Loop:
             verdict = dict(verdict, findings=findings)
             if raw_findings and not findings and verdict["verdict"] != "blocked":
                 verdict["verdict"] = "approve"
-            verdict = closecheck.on_verdict(
-                self, task, verdict, report, iteration, was_confirmation
-            )
-            findings = verdict["findings"]
-            intent, mechanical = classify_findings(findings)
             # Отпечаток отревьюенного состояния: по нему `decide` считает
             # подтверждения, а история позволяет отличить «второй голос по
             # тому же коду» от «голос по уже другому».
             work = self.state.work_diff()
             work_sha = hashlib.sha256(work.encode("utf-8")).hexdigest()[:12]
+            verdict = closecheck.on_verdict(
+                self, task, verdict, report, iteration, was_confirmation,
+                diff_sha=work_sha,
+                rounds_left=self.max_iter + confirm_rounds - productive,
+                suppressed=suppressed,
+            )
+            findings = verdict["findings"]
+            intent, mechanical = classify_findings(findings)
             # Тот же бюджет, что и у цикла выше. Пока `decide` считал по
             # голому max_iter, а цикл — по max_iter + confirm_rounds, они
             # расходились ровно на число выданных подтверждений: на
@@ -1217,6 +1225,7 @@ class Loop:
                     # «ревьюеры разошлись на одном диффе».
                     "confirming": was_confirmation,
                     "diff_sha": work_sha,
+                    "polish": bool(verdict.get("polish")),
                     **getattr(self.agents, "last_tuning", {}),
                     "categories": sorted(
                         {str(f.get("category") or "") for f in findings}
@@ -1241,7 +1250,10 @@ class Loop:
             # если следующий окажется хуже, откатываемся к лучшему, чтобы
             # цикл не деградировал (приём FuguNano).
             rolled_back_to: int | None = None
-            if best["findings"] is None or len(findings) < best["findings"]:
+            # Доводка — это одобренный код: он лучший, сколько бы minor ни
+            # было, и откат к раунду до него вернул бы отвергнутое.
+            if (verdict.get("polish") or best["findings"] is None
+                    or len(findings) < best["findings"]):
                 best.update(
                     findings=len(findings),
                     round=iteration,
