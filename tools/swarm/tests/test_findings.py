@@ -170,8 +170,11 @@ class TestLedger(Case):
         self.assertEqual(update("d1", major), ("open", "blocker"))
         self.assertEqual(update("d1", suppressed=[major]), ("open", "blocker"))
         self.assertEqual(update("d2", major), ("open", "major"))
-        self.assertEqual(update("d1"), ("open", "major"))
-        self.assertEqual(update("d3"), ("fixed", "major"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+        self.assertEqual(update("d3"), ("fixed", "blocker"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+        self.assertEqual(update("d4", suppressed=[major]), ("waived", "major"))
+        self.assertEqual(update("d4"), ("waived", "major"))
         self.assertEqual(update("d1"), ("open", "blocker"))
 
     def test_hostile_id_and_broken_line(self):

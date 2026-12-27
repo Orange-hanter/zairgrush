@@ -127,8 +127,8 @@ def update(state: Any, task: dict[str, Any], known: list[dict[str, Any]],
         diffs = _diffs(row)
         if diff_sha in diffs:
             # Находка стоит на этом коде: молчание ревьюера её не закрывает,
-            # а откат к нему открывает закрытую.
-            if row.get("status") == "fixed":
+            # а откат к нему возвращает закрытую и прежнюю тяжесть.
+            if row.get("status") != "waived" or diffs[diff_sha] == "blocker":
                 row.update(status="open", closed_round=None,
                            severity=diffs[diff_sha])
         elif (row.get("status") in OPEN and not confirming
