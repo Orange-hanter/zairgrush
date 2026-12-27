@@ -61,6 +61,7 @@ KNOWN_CONFIG_KEYS = frozenset(
     {
         "gate_command",
         "protected_paths",
+        "git_guard",
         "max_iterations",
         "confirmations",
         "gate_timeout",

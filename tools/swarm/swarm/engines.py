@@ -32,6 +32,7 @@ import contextlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,7 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import orconfig  # noqa: E402
 import parsing  # noqa: E402
 import spending  # noqa: E402
 
@@ -396,67 +398,57 @@ def _opencode_argv(
 
 OPENCODE_AGENT = "swarm-executor"
 OPENCODE_STEPS = 80
-_OPENCODE_DENIED_GIT = (
-    "commit", "push", "reset", "checkout", "restore", "clean", "stash",
-    "rebase", "merge", "rm", "config",
+# У opencode список разрешительный: всё из git, кроме названного, запрещено,
+# поэтому он не уже запретов остальных движков (это держит тест).
+_OPENCODE_ALLOWED_GIT = (
+    "status", "diff", "log", "show", "blame", "ls-files", "grep",
+    "rev-parse", "add",
 )
+# Команды сторонней модели не должны видеть ключи оператора.
+_SECRET_NAME = re.compile(
+    "KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|WEBHOOK|DSN"
+    # Настройки git из окружения несут http.extraHeader с токеном.
+    r"|(?:^|_)PAT$|(?<!^OLD)(?<!^)PWD$|^GIT_CONFIG_", re.IGNORECASE)
+# DATABASE_URL и подобные: имя обычное, пароль внутри адреса.
+_URL_PASSWORD = re.compile(r"://[^/\s:@]*:[^/\s@]+@")
 
 
-def openrouter_model(config: dict[str, Any], model: str) -> dict[str, Any]:
+def openrouter_model(
+    config: dict[str, Any], model: str
+) -> orconfig.ModelSpec:
     """Запись `[openrouter.models."<slug>"]` — и все отказы стенда по ней.
 
     Проверяется здесь, ДО запуска процесса: код уезжает третьей стороне,
     и опечатка в политике данных не имеет права стать умолчанием.
     """
-    section = config.get("openrouter")
-    section = section if isinstance(section, dict) else {}
-    if section.get("code", "deny") != "allow":
+    if not orconfig.allowed(config):
         raise EngineError(
             "стенд не разрешил отправку кода в OpenRouter "
             '(нужно [openrouter] code = "allow")'
         )
-    models = section.get("models")
-    entry = models.get(model) if isinstance(models, dict) else None
-    if not isinstance(entry, dict):
-        raise EngineError(f'модели {model!r} нет в [openrouter.models."<slug>"]')
-    order = entry.get("order")
-    if not (isinstance(order, list) and order
-            and all(isinstance(x, str) and x for x in order)):
-        raise EngineError(f"у модели {model!r} нет order — списка провайдеров")
-    price = entry.get("price")
-    if not (isinstance(price, list) and len(price) == 3
-            and all(isinstance(x, int | float) and x >= 0 for x in price)):
+    spec = orconfig.model(config, model)
+    section = config["openrouter"]
+    if not isinstance(section.get("zdr", False), bool):
         raise EngineError(
-            f"у модели {model!r} нет price = [вход, выход, чтение кэша]"
-        )
-    for name, value in (("zdr", section.get("zdr", False)),
-                        ("allow_fallbacks", entry.get("allow_fallbacks", False))):
-        if not isinstance(value, bool):
-            raise EngineError(f"openrouter: {name} = {value!r} — нужно true/false")
+            f"openrouter: zdr = {section['zdr']!r} — нужно true/false")
     if section.get("data_collection", "deny") not in ("deny", "allow"):
         raise EngineError('openrouter.data_collection — "deny" или "allow"')
-    return entry
+    return spec
 
 
 def opencode_config(config: dict[str, Any], model: str) -> dict[str, Any]:
     """Весь конфиг OpenCode (OPENCODE_CONFIG_CONTENT). Чистая функция."""
-    entry = openrouter_model(config, model)
-    section = config["openrouter"]
-    provider: dict[str, Any] = {
-        "order": entry["order"],
-        "allow_fallbacks": entry.get("allow_fallbacks", False),
-        "require_parameters": True,
-        "data_collection": section.get("data_collection", "deny"),
+    spec = openrouter_model(config, model)
+    options: dict[str, Any] = {
+        "provider": orconfig.provider_object(config, model),
+        "usage": {"include": True},
     }
-    if section.get("zdr"):
-        provider["zdr"] = True
-    if entry.get("quantizations"):
-        provider["quantizations"] = entry["quantizations"]
-    options: dict[str, Any] = {"provider": provider, "usage": {"include": True}}
-    if "reasoning" in entry:
-        options["reasoning"] = entry["reasoning"]
-    bash = {"*": "allow"}  # порядок значим: побеждает последнее совпадение
-    bash.update({f"git {verb}*": "deny" for verb in _OPENCODE_DENIED_GIT})
+    if spec.reasoning is not None:
+        options["reasoning"] = spec.reasoning
+    # Порядок значим: побеждает последнее совпадение.
+    bash = {"*": "allow", "git *": "deny"}
+    bash.update({f"git {verb}{tail}": "allow"
+                 for verb in _OPENCODE_ALLOWED_GIT for tail in ("", " *")})
     full = f"openrouter/{model}"
     return {
         "model": full,
@@ -464,8 +456,7 @@ def opencode_config(config: dict[str, Any], model: str) -> dict[str, Any]:
         "small_model": full,
         "autoupdate": False,
         "provider": {"openrouter": {
-            "options": {"baseURL": section.get(
-                "base_url", "https://openrouter.ai/api/v1")},
+            "options": {"baseURL": orconfig.base_url(config)},
             "models": {model: {"options": options}},
         }},
         "agent": {
@@ -485,16 +476,24 @@ def opencode_config(config: dict[str, Any], model: str) -> dict[str, Any]:
     }
 
 
+def _scrubbed(config: dict[str, Any]) -> dict[str, None]:
+    """Унаследованные переменные, похожие на секрет: None — убрать."""
+    keep = set(orconfig.pass_env(config))
+    return {
+        name: None for name, value in os.environ.items()
+        if (_SECRET_NAME.search(name) or _URL_PASSWORD.search(value))
+        and name not in keep
+    }
+
+
 def opencode_env(
     config: dict[str, Any], model: str, xdg_dir: str
-) -> dict[str, str]:
-    """Добавка к окружению процесса: конфиг, пустые XDG, изоляция, ключ."""
+) -> dict[str, str | None]:
+    """Добавка к окружению процесса: конфиг, пустые XDG, изоляция, ключ;
+    None — переменную процессу не передавать."""
     content = opencode_config(config, model)
-    key_env = str(config["openrouter"].get("key_env", "OPENROUTER_API_KEY"))
-    key = os.environ.get(key_env)
-    if not key:
-        raise EngineError(f"переменная {key_env} пуста — нет ключа OpenRouter")
     return {
+        **_scrubbed(config),
         "OPENCODE_CONFIG_CONTENT": json.dumps(content),
         **dict.fromkeys(("XDG_CONFIG_HOME", "XDG_DATA_HOME",
                          "XDG_STATE_HOME", "XDG_CACHE_HOME"), xdg_dir),
@@ -504,7 +503,7 @@ def opencode_env(
         # Иначе читаются ~/.opencode и навыки оператора из домашнего каталога.
         "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
         "OPENCODE_TEST_HOME": xdg_dir,
-        "OPENROUTER_API_KEY": key,
+        "OPENROUTER_API_KEY": orconfig.api_key(config),
     }
 
 
@@ -522,20 +521,21 @@ def opencode_seed(xdg_dir: str) -> None:
         "": {"dependencies": {"@opencode-ai/plugin": "*"}}}}))
 
 
-def opencode_version(env: Mapping[str, str] | None = None) -> str:
+def opencode_version(env: Mapping[str, str | None] | None = None) -> str:
     """`opencode --version` или пустая строка, если спросить не у кого."""
     try:
         out = subprocess.run(
             ["opencode", "--version"], capture_output=True, text=True,
             timeout=30, check=False, stdin=subprocess.DEVNULL,
-            env={**os.environ, **env} if env else None,
+            env={k: v for k, v in {**os.environ, **env}.items()
+                 if v is not None} if env else None,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
     return out
 
 
-def check_opencode_version(env: Mapping[str, str] | None = None) -> str:
+def check_opencode_version(env: Mapping[str, str | None] | None = None) -> str:
     """Формат конфига OpenCode 2.x другой: изоляция на нём не проверена."""
     version = opencode_version(env)
     if not version.startswith("1."):

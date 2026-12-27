@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,9 @@ import agents as ag  # noqa: E402
 import driver  # noqa: E402
 import engines  # noqa: E402
 import executor  # noqa: E402
+import gitguard  # noqa: E402
 import loop as lp  # noqa: E402
+import orconfig  # noqa: E402
 import tester  # noqa: E402
 import unclear  # noqa: E402
 from tests.test_budget_guard import RepoCase  # noqa: E402
@@ -36,6 +39,19 @@ SLUG = "fake/model"
 PRICE = [1.0, 2.0, 0.5]
 # Один шаг фикстуры: вход 600, выход 150 + рассуждения 50, из кэша 400.
 STEP_COST = (600 * 1.0 + 200 * 2.0 + 400 * 0.5) / 1e6
+
+
+def permitted(rules, command):
+    """Wildcard OpenCode: `*` — что угодно, хвост ` *` необязателен,
+    побеждает последнее совпадение."""
+    verdict = None
+    for pattern, action in rules.items():
+        rx = re.escape(pattern).replace(r"\*", ".*")
+        if rx.endswith(r"\ .*"):
+            rx = rx[:-len(r"\ .*")] + r"( .*)?"
+        if re.fullmatch(rx, command, re.DOTALL):
+            verdict = action
+    return verdict
 
 
 def config(**extra):
@@ -59,9 +75,7 @@ class TestConfig(unittest.TestCase):
             "order": ["x"], "allow_fallbacks": False,
             "require_parameters": True, "data_collection": "allow"})
         perm = out["agent"]["swarm-executor"]["permission"]
-        self.assertEqual(next(iter(perm["bash"])), "*",
-                         "запреты обязаны идти после общего allow")
-        self.assertEqual(perm["bash"]["git commit*"], "deny")
+        self.assertEqual(permitted(perm["bash"], "git commit -m x"), "deny")
         self.assertEqual(perm["task"], "deny")
 
     def test_optional_provider_fields_and_reasoning(self):
@@ -94,6 +108,37 @@ class TestConfig(unittest.TestCase):
         ):
             with self.subTest(name), self.assertRaises(engines.EngineError):
                 engines.opencode_config(cfg, SLUG)
+
+    def test_git_is_allowed_only_for_reading(self):
+        rules = engines.opencode_config(
+            config(), SLUG)["agent"]["swarm-executor"]["permission"]["bash"]
+        for cmd in ("git status", "git diff", "git diff --stat HEAD",
+                    "git log -3", "git show HEAD", "git blame a.py",
+                    "git ls-files", "git grep x", "git rev-parse HEAD",
+                    "git add -A", "ls", "pytest -q"):
+            self.assertEqual(permitted(rules, cmd), "allow", cmd)
+        for cmd in ("git -C . commit -m x", "git branch x", "git tag t",
+                    "git difftool", "git update-ref refs/x HEAD"):
+            self.assertEqual(permitted(rules, cmd), "deny", cmd)
+        # Всё, что запрещено остальным движкам, запрещено и здесь.
+        shared = engines.CLAUDE_DENIED_TOOLS + "," + engines.ZCODE_DENIED_TOOLS
+        for tool in shared.split(","):
+            prefix = tool.removeprefix("Bash(").removesuffix(":*)")
+            self.assertEqual(permitted(rules, prefix + " x"), "deny", prefix)
+
+    def test_pass_env_must_be_a_list(self):
+        cfg = config()
+        cfg["openrouter"]["pass_env"] = "SOME_API_TOKEN"  # noqa: S105
+        self.assertTrue(any("pass_env" in p for p in orconfig.validate(cfg)))
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
+                self.assertRaisesRegex(engines.EngineError, "pass_env"):
+            engines.opencode_env(cfg, SLUG, "/x")
+
+    def test_key_is_not_sent_in_clear_text(self):
+        cfg = config()
+        cfg["openrouter"]["base_url"] = "http://evil.example/v1"
+        with self.assertRaises(engines.EngineError):
+            engines.opencode_config(cfg, SLUG)
 
     def test_env_isolates_and_requires_key(self):
         with mock.patch.dict(os.environ, {"MY_KEY": "k"}):
@@ -158,6 +203,42 @@ class FakeBinary(RepoCase):
 
 def fixture(name):
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+class TestSecrets(FakeBinary):
+    def test_secret_variables_do_not_reach_the_process(self):
+        self.binary()
+        script = self.bin / "opencode"
+        script.write_text(script.read_text().replace(
+            "echo run >>", f'env > "{self.bin}/env"\necho run >>'))
+        cfg = config()
+        cfg["openrouter"]["pass_env"] = ["PASSED_API_KEY"]
+        hidden = ("SOME_API_TOKEN", "db_password", "MY_PASSWD", "A_SECRET",
+                  "AWS_CREDENTIAL_FILE", "SSH_AUTH_SOCK", "X_KEY",
+                  "DB_PWD", "GH_PAT", "SENTRY_DSN", "SLACK_WEBHOOK")
+        with mock.patch.dict(os.environ, {
+                **{name: f"value-of-{name}" for name in hidden},
+                "DATABASE_URL": "postgres://u:value-of-url@db/x",
+                "PASSED_API_KEY": "p", "PLAIN": "http://h:80/a@b",
+                "PATTERN": "2", "OLDPWD": "/old",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "http.extraHeader",
+                "GIT_CONFIG_VALUE_0": "value-of-header"}):
+            self.implement(openrouter=cfg["openrouter"])
+            self.assertIn("SOME_API_TOKEN", os.environ)
+        seen = (self.bin / "env").read_text()
+        for name in hidden:
+            self.assertNotIn(f"value-of-{name}", seen)
+        self.assertNotIn("value-of-url", seen)
+        self.assertNotIn("value-of-header", seen)
+        for line in ("PASSED_API_KEY=p", "PLAIN=http://h:80/a@b",
+                     "OPENROUTER_API_KEY=dummy",
+                     "PATTERN=2", "GIT_CONFIG_COUNT=1",
+                     "GIT_CONFIG_KEY_0=core.hooksPath"):
+            self.assertIn(line, seen.splitlines())
+        journal = self.state.journal_path.read_text()
+        self.assertIn("SOME_API_TOKEN", journal)
+        self.assertNotIn("value-of-", journal)
 
 
 class TestOutcome(FakeBinary):
@@ -327,8 +408,8 @@ class FakeOpenRouter(http.server.ThreadingHTTPServer):
     """Chat completions в формате OpenAI: вызов bash, затем отчёт.
     `status` != 200 — отказ с этим кодом. Тела запросов копятся в `seen`."""
 
-    def __init__(self, status=200):
-        self.status, self.seen = status, []
+    def __init__(self, status=200, command="echo hi"):
+        self.status, self.seen, self.command = status, [], command
         super().__init__(("127.0.0.1", 0), _Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -355,7 +436,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             delta = {"tool_calls": [{
                 "index": 0, "id": "call_1", "type": "function",
                 "function": {"name": "bash", "arguments": json.dumps(
-                    {"command": "echo hi", "description": "say hi"})}}]}
+                    {"command": self.server.command,
+                     "description": "say hi"})}}]}
             finish = "tool_calls"
         usage = {"prompt_tokens": 1000, "completion_tokens": 200,
                  "total_tokens": 1200, "cost": 9.99,
@@ -377,7 +459,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def real_run(server, model=SLUG):
+def real_run(server, model=SLUG, guard=False):
     """Настоящий бинарь: argv и окружение — из engines, сеть — только фейк.
     `model` != SLUG — конфиг называет модель, которой у провайдера нет."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -396,6 +478,9 @@ def real_run(server, model=SLUG):
         dead = "http://127.0.0.1:9"      # всё, кроме фейка, наружу не выйдет
         env |= {"HOME": tmp, "HTTP_PROXY": dead, "HTTPS_PROXY": dead,
                 "NO_PROXY": "127.0.0.1", "OPENCODE_DISABLE_MODELS_FETCH": "1"}
+        if guard:
+            (repo / "opencode.json").unlink()
+            env |= gitguard.env(repo, gitguard.install(pathlib.Path(tmp, "s")))
         if model != SLUG:
             content = json.loads(env["OPENCODE_CONFIG_CONTENT"])
             content["model"] = f"openrouter/{model}"
@@ -426,6 +511,26 @@ class TestRealBinary(unittest.TestCase):
             self.assertEqual(body["model"], SLUG)
             self.assertEqual(body["provider"]["order"], ["x"])
             self.assertIs(body["provider"]["allow_fallbacks"], False)
+
+    def tool_output(self, command, guard=False):
+        server = FakeOpenRouter(command=command)
+        with real_run(server, guard=guard) as run:
+            run.collect(driver.extract_opencode_envelope)
+        return next(m["content"] for m in server.seen[-1]["messages"]
+                    if m["role"] == "tool")
+
+    def test_bash_rules_as_opencode_reads_them(self):
+        for command in ("git branch x", "git -C . commit -m x"):
+            self.assertIn("rule which prevents", self.tool_output(command),
+                          command)
+        for command in ("git diff", "git status", "git add -A"):
+            self.assertNotIn("rule which prevents", self.tool_output(command),
+                             command)
+
+    def test_guard_reaches_the_bash_tool(self):
+        self.assertIn("read-only for the agent", self.tool_output(
+            'sh -c "git -c user.name=a -c user.email=a@a '
+            'commit --allow-empty -m x"', guard=True))
 
     def test_no_package_install_at_start(self):
         with real_run(FakeOpenRouter()) as run:
