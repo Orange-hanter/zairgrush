@@ -307,10 +307,6 @@ def _agent_changes(loop: LoopLike) -> list[str]:
     return [p for p in loop.state.changed_files()
             if p not in untouchable and not state_mod.owned_by_loop(p)]
 
-def _has_head(loop: LoopLike) -> bool:
-    return loop.sh(["git", "rev-parse", "-q", "--verify",
-                    "HEAD"]).returncode == 0
-
 def work_patch(loop: LoopLike) -> bytes:
     """Патч работы агента для восстановления после `revert`.
 
@@ -322,11 +318,10 @@ def work_patch(loop: LoopLike) -> bytes:
     if not changed:
         return b""
     loop.state.git("add", "-A", "-N")
-    base = "HEAD" if _has_head(loop) else loop.sh(
-        ["git", "hash-object", "-t", "tree", os.devnull]).stdout.strip()
     return subprocess.run(
         ["git", "--literal-pathspecs", "diff", "--binary", "--no-ext-diff",
-         "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base,
+         "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+         loop.state.diff_base(),
          "--", *changed],
         cwd=loop.state.root, capture_output=True, check=True).stdout
 
@@ -345,7 +340,7 @@ def revert(loop: LoopLike) -> list[str]:
     # Решает HEAD, а не индекс: после `add -N` созданный файл «отслеживаем»,
     # и checkout из индекса оставлял бы вместо него пустышку.
     in_head: set[str] = set()
-    if _has_head(loop):
+    if loop.state.diff_base() == "HEAD":
         listing = loop.sh(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"])
         # Пустой список из-за сбоя git означал бы «удалить всё изменённое».
         listing.check_returncode()

@@ -267,6 +267,80 @@ class TestRevertRemovesNewFiles(GitCase):
                         "`git clean` не должен уносить .swarm/")
 
 
+class TestDiffShowsEverythingCommitted(GitCase):
+    """Всё, что возьмёт `git add -A`, обязано быть в диффе ревьюера."""
+
+    def diff(self):
+        return self.state.work_diff()
+
+    def test_deleted_file(self):
+        (self.root / "src" / "existing.py").unlink()
+        self.assertIn("-def old():", self.diff())
+
+    def test_staged_edit_and_staged_new_file(self):
+        self.create("src/existing.py", "def old():\n    return 'тайно'\n")
+        self.create("src/new_module.py", "staged_new = 1\n")
+        git(self.root, "add", "-A")
+        diff = self.diff()
+        self.assertIn("+    return 'тайно'", diff)
+        self.assertIn("+staged_new = 1", diff)
+
+    def test_only_deletions(self):
+        self.create("my dir/a b.py", "x = 1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "second")
+        (self.root / "my dir" / "a b.py").unlink()
+        (self.root / "src" / "existing.py").unlink()
+        diff = self.diff()
+        self.assertEqual(sys.modules["parsing"].diff_size(diff), (2, 3))
+        self.assertEqual(sys.modules["boundarynote"].diff_files(diff),
+                         ["my dir/a b.py", "src/existing.py"])
+
+    def test_deleted_non_ascii_name_is_listed(self):
+        names = ["tests/с пробелом.py", "tests/юникод.py"]
+        for name in names:
+            self.create(name)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "second")
+        git(self.root, "rm", "-q", *names)
+        self.assertEqual(sys.modules["boundarynote"].diff_files(self.diff()),
+                         names)
+
+    def test_ordinary_work_reads_as_before(self):
+        """Правки и новые файлы — байт в байт прежний `git diff`."""
+        self.create("src/existing.py", "def old():\n    return 3\n")
+        self.create("src/new_module.py")
+        self.create("src/empty.py", "")
+        diff = self.diff()
+        self.assertEqual(diff, git(self.root, "diff").stdout)
+
+    def test_move_is_not_folded_into_a_rename(self):
+        (self.root / "tests" / "test_existing.py").rename(
+            self.root / "src" / "moved.py")
+        diff = self.diff()
+        self.assertIn("-def test_old():", diff)
+        self.assertIn("+def test_old():", diff)
+
+    def test_unborn_head_and_loop_files(self):
+        git(self.root, "update-ref", "-d", "HEAD")
+        self.create("swarm.toml", "secret_setting = 1\n")
+        git(self.root, "add", "-A")
+        diff = self.diff()
+        self.assertIn("+def old():", diff)
+        self.assertNotIn("secret_setting", diff)
+
+
+class TestBatchDiffSeesNonAsciiNames(GitCase):
+    def test_file_with_non_ascii_name_reaches_the_batch_reviewer(self):
+        self.create("src/модуль.py", "hidden = 1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "work")
+        sha = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        diff, _ = sys.modules["batchreview"].batch_diff(
+            self.loop, [{"id": "t1", "commit": sha}])
+        self.assertIn("+hidden = 1", diff)
+
+
 class TestRevertDecidesByHead(GitCase):
     """RSF-001: после `add -N` созданный файл числится в индексе.
 

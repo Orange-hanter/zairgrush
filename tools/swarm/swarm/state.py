@@ -409,19 +409,32 @@ class SwarmState:
                        "-uall").stdout
         return [entry[3:] for entry in out.split("\0") if entry[3:]]
 
+    def diff_base(self) -> str:
+        """С чем сравнивать работу агента: HEAD, а до первого коммита —
+        пустое дерево."""
+        if self.git("rev-parse", "-q", "--verify", "HEAD").returncode == 0:
+            return "HEAD"
+        return self.git("hash-object", "-t", "tree", os.devnull).stdout.strip()
+
     def work_diff(self) -> str:
         """Дифф работы агента, включая СОЗДАННЫЕ файлы.
 
         `git add -N` (intent-to-add) регистрирует новые файлы в индексе, не
-        добавляя их содержимое, — после этого обычный `git diff` показывает
-        их как добавления. Историю это не меняет.
+        добавляя их содержимое, — после этого `git diff` показывает их как
+        добавления. Историю это не меняет.
+
+        Сравнение с HEAD, а не с индексом: удаления (их застейдживает сам
+        `add -A -N`) и всё, что агент добавил `git add`, из голого
+        `git diff` пропадали и уходили в коммит без ревью.
 
         Файлы оркестратора (OWNED_ROOTS) в дифф не входят: правка
         конфига петли — не работа агента, и ревьюер не должен ни судить
         её, ни тратить на неё бюджет.
         """
         self.git("add", "-A", "-N")
-        return self.git("diff", "--", ".", *OWNED_EXCLUDE_PATHSPECS).stdout
+        # --no-renames: перенос — это видимые удаление и новый файл.
+        return self.git("diff", "--no-renames", self.diff_base(), "--", ".",
+                        *OWNED_EXCLUDE_PATHSPECS).stdout
 
     def total_spend(self) -> float:
         """Сколько уже стоил прогон. Считается по факту из метрик.

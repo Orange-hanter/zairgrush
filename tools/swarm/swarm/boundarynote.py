@@ -91,6 +91,13 @@ def diff_files(diff_text: str) -> list[str]:
         elif line.startswith(("rename to ", "copy to ")):
             files.append(line.split(" ", 2)[2].strip())
         elif line.startswith("diff --git "):
+            # Удаление не имеет b-стороны в `+++`, а деление по пробелам
+            # рвёт имя; без переименования обе стороны одинаковы.
+            same = re.fullmatch(r'diff --git ("?)a/(.+)\1 \1b/\2\1', line)
+            if same:
+                files.append(_unquote_git(f"{same[1]}{same[2]}{same[1]}"))
+                prev = line
+                continue
             for token in line[len("diff --git "):].split():
                 name = _b_side(token)
                 if name is not None:

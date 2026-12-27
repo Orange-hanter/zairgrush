@@ -124,9 +124,11 @@ def _order(loop: LoopLike, shas: list[str]) -> list[str]:
 
 
 def _touched(loop: LoopLike, sha: str) -> list[str]:
+    # -z: не-ASCII имя в кавычках не совпало бы с pathspec, и файл выпал бы
+    # из диффа пакета.
     out = _git(loop, "diff-tree", "--no-commit-id", "--name-only", "-r",
-               "--root", sha)
-    return [line.strip() for line in out.splitlines() if line.strip()]
+               "--root", "-z", sha)
+    return [name for name in out.split("\0") if name]
 
 
 def batch_diff(loop: LoopLike, tasks: list[dict[str, Any]]
