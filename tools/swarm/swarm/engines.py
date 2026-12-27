@@ -16,7 +16,7 @@
 
 Правило именования одно, второго способа сказать то же самое нет:
 `executor_model` МОЖЕТ нести префикс движка (`kimi:`, `claude:`,
-`ollama:`, `zcode:` — по первому двоеточию), иначе решает ключ
+`ollama:`, `zcode:`, `opencode:` — по первому двоеточию), иначе решает ключ
 `executor_engine`, иначе `kimi`. Префикс старше ключа: так план-дифф
 пришпиливает отдельную задачу к другому движку, не трогая настройку
 прогона, — ровно тот приём, который E10 уже ввёл для заливок `ollama:`.
@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -50,7 +52,7 @@ import spending  # noqa: E402
 # движок в том же перечислении, потому что вопрос «кем исполнять» у него
 # общий с остальными, а вот командной строки у него нет. `zcode` — CLI
 # клиента Z.AI (ZCode.app); команда собирается ниже.
-ENGINES = frozenset({"kimi", "claude", "ollama", "zcode"})
+ENGINES = frozenset({"kimi", "claude", "ollama", "zcode", "opencode"})
 DEFAULT_ENGINE = "kimi"
 
 # Бандл десктопа ZCode на macOS. `zcode` часто не в PATH: доктор и argv
@@ -238,7 +240,7 @@ def zcode_cmd() -> list[str]:
 # путь ввода («Input must be provided either through stdin or as a prompt
 # argument»), kimi piped stdin до модели НЕ доводит (проверено пробой:
 # агент отвечает, не видя текста), у zcode stdin нет вовсе (ADR-016).
-STDIN_PROMPT_ENGINES = frozenset({"claude"})
+STDIN_PROMPT_ENGINES = frozenset({"claude", "opencode"})
 
 
 class PromptDelivery(NamedTuple):
@@ -372,6 +374,160 @@ def _zcode_argv(
     return cmd
 
 
+def _opencode_argv(
+    model: str, prompt: PromptDelivery, config: dict[str, Any], schema: str, cwd: str
+) -> list[str]:
+    # Модель и права едут конфигом в окружении (opencode_env), не в argv.
+    del model, config, schema
+    cmd = [
+        "opencode", "run", "--pure", "--format", "json",
+        # Повторы 429/5xx OpenCode делает молча, без события в stdout: отказ
+        # виден только в его логе на stderr (driver.opencode_stderr_error).
+        "--print-logs", "--log-level", "ERROR",
+        "--agent", OPENCODE_AGENT,
+        # Без --title первый запрос — заголовок сессии чужой моделью.
+        "--title", "swarm",
+        *prompt.tokens,
+    ]
+    if cwd:
+        cmd += ["--dir", cwd]
+    return cmd
+
+
+OPENCODE_AGENT = "swarm-executor"
+OPENCODE_STEPS = 80
+_OPENCODE_DENIED_GIT = (
+    "commit", "push", "reset", "checkout", "restore", "clean", "stash",
+    "rebase", "merge", "rm", "config",
+)
+
+
+def openrouter_model(config: dict[str, Any], model: str) -> dict[str, Any]:
+    """Запись `[openrouter.models."<slug>"]` — и все отказы стенда по ней.
+
+    Проверяется здесь, ДО запуска процесса: код уезжает третьей стороне,
+    и опечатка в политике данных не имеет права стать умолчанием.
+    """
+    section = config.get("openrouter")
+    section = section if isinstance(section, dict) else {}
+    if section.get("code", "deny") != "allow":
+        raise EngineError(
+            "стенд не разрешил отправку кода в OpenRouter "
+            '(нужно [openrouter] code = "allow")'
+        )
+    models = section.get("models")
+    entry = models.get(model) if isinstance(models, dict) else None
+    if not isinstance(entry, dict):
+        raise EngineError(f'модели {model!r} нет в [openrouter.models."<slug>"]')
+    order = entry.get("order")
+    if not (isinstance(order, list) and order
+            and all(isinstance(x, str) and x for x in order)):
+        raise EngineError(f"у модели {model!r} нет order — списка провайдеров")
+    price = entry.get("price")
+    if not (isinstance(price, list) and len(price) == 3
+            and all(isinstance(x, int | float) and x >= 0 for x in price)):
+        raise EngineError(
+            f"у модели {model!r} нет price = [вход, выход, чтение кэша]"
+        )
+    for name, value in (("zdr", section.get("zdr", False)),
+                        ("allow_fallbacks", entry.get("allow_fallbacks", False))):
+        if not isinstance(value, bool):
+            raise EngineError(f"openrouter: {name} = {value!r} — нужно true/false")
+    if section.get("data_collection", "deny") not in ("deny", "allow"):
+        raise EngineError('openrouter.data_collection — "deny" или "allow"')
+    return entry
+
+
+def opencode_config(config: dict[str, Any], model: str) -> dict[str, Any]:
+    """Весь конфиг OpenCode (OPENCODE_CONFIG_CONTENT). Чистая функция."""
+    entry = openrouter_model(config, model)
+    section = config["openrouter"]
+    provider: dict[str, Any] = {
+        "order": entry["order"],
+        "allow_fallbacks": entry.get("allow_fallbacks", False),
+        "require_parameters": True,
+        "data_collection": section.get("data_collection", "deny"),
+    }
+    if section.get("zdr"):
+        provider["zdr"] = True
+    if entry.get("quantizations"):
+        provider["quantizations"] = entry["quantizations"]
+    options: dict[str, Any] = {"provider": provider, "usage": {"include": True}}
+    if "reasoning" in entry:
+        options["reasoning"] = entry["reasoning"]
+    bash = {"*": "allow"}  # порядок значим: побеждает последнее совпадение
+    bash.update({f"git {verb}*": "deny" for verb in _OPENCODE_DENIED_GIT})
+    full = f"openrouter/{model}"
+    return {
+        "model": full,
+        # Иначе служебные запросы уходят чужой модели мимо provider.
+        "small_model": full,
+        "autoupdate": False,
+        "provider": {"openrouter": {
+            "options": {"baseURL": section.get(
+                "base_url", "https://openrouter.ai/api/v1")},
+            "models": {model: {"options": options}},
+        }},
+        "agent": {
+            "title": {"disable": True},
+            OPENCODE_AGENT: {
+                "mode": "primary",
+                "steps": int(config.get("opencode_steps", OPENCODE_STEPS)),
+                "permission": {
+                    "edit": "allow",
+                    "bash": bash,
+                    "webfetch": "deny",
+                    # Субагент ходит со своими правами, мимо deny-списка.
+                    "task": "deny",
+                },
+            },
+        },
+    }
+
+
+def opencode_env(
+    config: dict[str, Any], model: str, xdg_dir: str
+) -> dict[str, str]:
+    """Добавка к окружению процесса: конфиг, пустые XDG, изоляция, ключ."""
+    content = opencode_config(config, model)
+    key_env = str(config["openrouter"].get("key_env", "OPENROUTER_API_KEY"))
+    key = os.environ.get(key_env)
+    if not key:
+        raise EngineError(f"переменная {key_env} пуста — нет ключа OpenRouter")
+    return {
+        "OPENCODE_CONFIG_CONTENT": json.dumps(content),
+        **dict.fromkeys(("XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                         "XDG_STATE_HOME", "XDG_CACHE_HOME"), xdg_dir),
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENROUTER_API_KEY": key,
+    }
+
+
+def opencode_version(env: Mapping[str, str] | None = None) -> str:
+    """`opencode --version` или пустая строка, если спросить не у кого."""
+    try:
+        out = subprocess.run(
+            ["opencode", "--version"], capture_output=True, text=True,
+            timeout=30, check=False, stdin=subprocess.DEVNULL,
+            env={**os.environ, **env} if env else None,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out
+
+
+def check_opencode_version(env: Mapping[str, str] | None = None) -> str:
+    """Формат конфига OpenCode 2.x другой: изоляция на нём не проверена."""
+    version = opencode_version(env)
+    if not version.startswith("1."):
+        raise EngineError(
+            f"нужен OpenCode 1.x, `opencode --version` ответил {version!r}"
+        )
+    return version
+
+
 # Таблица диспетчера — единый перечень CLI-движков: run_kind выводит
 # свой класс из этих ключей, так что рассинхрон «пройден run_kind,
 # EngineError из argv» невозможен в принципе.
@@ -379,6 +535,7 @@ _ARGV_BUILDERS = {
     "kimi": _kimi_argv,
     "claude": _claude_argv,
     "zcode": _zcode_argv,
+    "opencode": _opencode_argv,
 }
 CLI_ENGINES = frozenset(_ARGV_BUILDERS)
 
@@ -411,6 +568,8 @@ def stream_pipeline(kind: str, driver: Any) -> tuple[Any, Any]:
         return driver.parse_claude, driver.extract_result_envelope
     if kind == "zcode":
         return driver.parse_kimi, extract_zcode_envelope
+    if kind == "opencode":
+        return driver.parse_opencode, driver.extract_opencode_envelope
     if kind == "kimi":
         return driver.parse_kimi, parsing.extract_report
     raise EngineError(f"у класса исполнения {kind!r} нет конвейера потока")
