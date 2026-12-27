@@ -178,13 +178,31 @@ def lane_label(lane: Any) -> str:
     return "" if lane in (None, "", "main") else f"лейн {lane}"
 
 
-def lane_field(tail: str | None) -> dict[str, str]:
-    """Поле `lane` записи журнала по первой строке хвоста гейта.
+def lane_field(tail: str | None) -> dict[str, Any]:
+    """Поля `lane`, `log`, `excerpt` записи журнала по выдержке гейта.
 
-    Берётся до обрезки хвоста: в записи первая строка могла бы не уцелеть.
+    Берутся до обрезки хвоста: в записи первая и последняя строки могли бы
+    не уцелеть.
     """
-    found = re.match(r"\[lane ([a-z0-9-]+)\]\n", tail or "")
-    return {"lane": found.group(1)} if found else {}
+    text = tail or ""
+    found = re.match(r"\[lane ([a-z0-9-]+)\]\n", text)
+    fields: dict[str, Any] = {"lane": found.group(1)} if found else {}
+    log = re.search(r"(?:\A|\n)полный лог: (\S+)( \(обрезан[^)\n]*\))?\Z", text)
+    if log:
+        fields.update(log=log.group(1), excerpt=text[:1500])
+        if log.group(2):
+            fields["truncated"] = True
+    return fields
+
+
+GATE_FIELDS = {"lane", "log", "excerpt", "truncated"}
+
+
+def _log_note(r: dict[str, Any]) -> str:
+    if not r.get("log"):
+        return ""
+    cut = " (обрезан)" if r.get("truncated") else ""
+    return f"; лог: {r['log']}{cut}"
 
 
 # --- шаблоны фраз --------------------------------------------------------
@@ -331,7 +349,7 @@ def _baseline_red(r: dict[str, Any]) -> tuple[str, set[str]]:
             "(это поломка репозитория, а не агента)")
     if lane := lane_label(r.get("lane")):
         text += f"; красный {lane}"
-    return text, {"output", "lane"}
+    return text + _log_note(r), {"output"} | GATE_FIELDS
 
 
 def _crashed(r: dict[str, Any]) -> tuple[str, set[str]]:
@@ -381,7 +399,7 @@ def _gate_failed(r: dict[str, Any]) -> tuple[str, set[str]]:
         text += f" ({lane})"
     if r.get("tail"):
         text += f": {_s(r['tail'])}"
-    return text, {"round", "tail", "lane"}
+    return text + _log_note(r), {"round", "tail"} | GATE_FIELDS
 
 
 def _scope_violation(r: dict[str, Any]) -> tuple[str, set[str]]:

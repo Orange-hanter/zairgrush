@@ -53,7 +53,9 @@ class TestChain(LaneCase):
     def test_red_lane_fails_green_gate_command(self):
         ok, tail = self.loop(BOOT).gate({"id": "t"})
         self.assertFalse(ok)
-        self.assertEqual(tail.splitlines(), ["[lane boot]", "a", "b", "boom"])
+        self.assertEqual(tail.splitlines(), [
+            "[lane boot]", "a", "b", "boom",
+            "полный лог: .swarm/log/t-gate-1.log"])
         self.assertEqual([(m["lane"], m["ok"]) for m in self.rows()],
                          [("main", True), ("boot", False)])
         self.assertTrue(all("dur_s" in m for m in self.rows()))
@@ -186,7 +188,8 @@ class TestSurfaces(LaneCase):
     def test_report_names_the_lane(self):
         _ok, tail = self.loop(BOOT).gate({"id": "t"})
         field = vocab.lane_field(tail)
-        self.assertEqual(field, {"lane": "boot"})
+        self.assertEqual(field, {"lane": "boot", "excerpt": tail,
+                                 "log": ".swarm/log/t-gate-1.log"})
         for kind in ("gate_failed", "baseline_red"):
             self.assertIn("лейн boot", vocab.narrate({"kind": kind, **field}))
 

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import time
@@ -127,10 +128,45 @@ def _arm(row: dict[str, Any]) -> str:
     effort = row.get("effort")
     return f"{model}/{effort}" if effort else str(model)
 
+def gate_rows(metrics_path: pathlib.Path, tid: str) -> list[dict[str, Any]]:
+    """Метрики гейта одной задачи; битые строки пропускаются."""
+    if not metrics_path.exists():
+        return []
+    rows = []
+    for line in metrics_path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(row, dict) and row.get("phase") == "gate"
+                and row.get("task") == tid):
+            rows.append(row)
+    return rows
+
+
+def red_gate_streak(state: Any, tid: str) -> list[dict[str, Any]]:
+    """Красные прогоны гейта подряд с конца, по строке на прогон."""
+    runs: list[dict[str, Any]] = []
+    path = getattr(state, "metrics_path", None)
+    for row in gate_rows(path, tid) if path else []:
+        # Прогон начинается с main; его исход — последняя строка цепочки.
+        if row.get("lane") in (None, "main") or not runs:
+            runs.append(row)
+        else:
+            runs[-1] = row
+    streak: list[dict[str, Any]] = []
+    for row in reversed(runs):
+        if row.get("ok") is not False:
+            break
+        streak.insert(0, row)
+    return streak
+
+
 def _diagnose(outcome: str, history: list[dict[str, Any]],
               scope_failures: list[list[str]] | None = None,
               sig_failures: list[list[str]] | None = None,
-              exec_failures: list[dict[str, Any]] | None = None) -> str:
+              exec_failures: list[dict[str, Any]] | None = None,
+              gate_red: list[dict[str, Any]] | None = None) -> str:
     """Несходимость требует ДИАГНОЗА, а не очередного повтора.
 
     Закрытый список гипотез (FuguNano): человеку эскалируется не голый
@@ -202,6 +238,13 @@ def _diagnose(outcome: str, history: list[dict[str, Any]],
         # действительно знает, — и размер называется гипотезой только
         # когда на него указывают сами цифры: широкий фронт находок,
         # который не сужается.
+        if not history and gate_red:
+            last = gate_red[-1]
+            lane = last.get("lane")
+            where = "gate_command" if lane in (None, "main") else f"лейне {lane}"
+            return (f"{len(gate_red)} раунд(ов) подряд красный гейт на {where}: "
+                    f"{last.get('error') or 'вывод пуст'}; полный лог: "
+                    f"{last.get('log')}")
         if not history:
             return ("раунды исчерпаны, но ни один не дошёл до вердикта: "
                     "механической причины в журнале нет — смотрите "

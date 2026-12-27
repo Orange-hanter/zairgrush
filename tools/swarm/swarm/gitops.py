@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import itertools
 import os
 import pathlib
 import re
@@ -25,6 +26,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote as boundarynote_mod  # noqa: E402
+import helpers  # noqa: E402
 import pathsafe  # noqa: E402
 import state as state_mod  # noqa: E402
 
@@ -37,9 +39,8 @@ def sh(loop: LoopLike, cmd: list[str],
         # check=False намеренно: `sh` — общий раннер, и КАЖДЫЙ вызывающий
         # смотрит returncode сам (ветвление по коду — суть половины
         # проверок петли). Исключение здесь лишило бы их этой ветки.
-    # errors="replace": текст в cp1251 в диффе или выводе — не авария.
-    return subprocess.run(cmd, capture_output=True, text=True,
-                          errors="replace",
+    # Вывод тестов не обязан быть utf-8: заменять, а не ронять задачу.
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
                           cwd=loop.state.root, timeout=timeout,
                           check=False)
 
@@ -153,6 +154,64 @@ def selected_lanes(loop: LoopLike, task: dict[str, Any]) -> list[dict[str, Any]]
             or any(_may_overlap(p, g) for p in paths for g in lane["paths"])]
 
 
+LOG_CAP = 2 * 1024 * 1024
+EXCERPT_CAP = 4000
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)")
+_ERROR_LINE = re.compile(
+    r"FAIL|Error|error\[|●|✕|panicked|Traceback|can't resolve|Cannot find")
+
+
+def _text(value: str | bytes | None) -> str:
+    # TimeoutExpired отдаёт частичный вывод байтами даже в text-режиме.
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value or ""
+
+
+def _write_log(loop: LoopLike, tid: Any, output: str) -> tuple[str, bool]:
+    """Полный вывод красного прогона без секретов; (путь от корня, обрезан ли)."""
+    data = output.encode("utf-8")
+    cut = len(data) > LOG_CAP
+    if cut:
+        half = LOG_CAP // 2
+        mark = f"\n[... обрезано: {len(data) - LOG_CAP} байт из середины ...]\n"
+        data = data[:half] + mark.encode() + data[-half:]
+    for n in itertools.count(1):
+        path = (loop.state.dir / "log"
+                / f"{pathsafe.safe_filename(tid)}-gate-{n}.log")
+        try:
+            with path.open("xb") as f:
+                f.write(data)
+        except FileExistsError:
+            continue
+        break
+    return path.relative_to(loop.state.root).as_posix(), cut
+
+
+def _excerpt(output: str, header: list[str], footer: str) -> tuple[str, str]:
+    """Выдержка для исполнителя и первая строка ошибки."""
+    lines = [line[:300] for line in output.strip().splitlines()]
+    hits: list[int] = []
+    seen: set[str] = set()
+    for i, line in enumerate(lines):
+        if len(hits) < 40 and line not in seen and _ERROR_LINE.search(line):
+            seen.add(line)
+            hits.append(i)
+    last = range(max(0, len(lines) - 10), len(lines))
+    around = {j for i in hits for j in (i - 1, i, i + 1) if 0 <= j < len(lines)}
+    tail = [lines[j] for j in last]
+    # Концу вывода и пути к логу место гарантировано, совпадениям — остаток.
+    room = EXCERPT_CAP - len("\n".join([*header, *tail, footer]))
+    picked: list[str] = []
+    for j in sorted(around - set(last)):
+        room -= len(lines[j]) + 1
+        if room < 0:
+            break
+        picked.append(lines[j])
+    error = lines[hits[0]] if hits else (lines[-1] if lines else "")
+    return "\n".join([*header, *picked, *tail, footer]), error
+
+
 def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
     cmd = loop.config.get("gate_command") or [
         "python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]
@@ -186,18 +245,39 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
         # Отметка о настоящем (state.phase): полный сьют идёт минутами, и
         # без неё доска весь гейт показывает последний завершённый раунд.
         t0 = time.monotonic()
+        expired = None
         with loop.state.phase("gate", task["id"]):
-            r = loop.sh(argv, timeout=timeout)
+            try:
+                r = loop.sh(argv, timeout=timeout)
+                output, ok = r.stdout + r.stderr, r.returncode == 0
+            except subprocess.TimeoutExpired as e:
+                expired, ok = e, False
+                output = _text(e.stdout) + _text(e.stderr)
         # Длительность пишется наравне с исполнителем и ревью: без неё доска
         # рисовала гейт засечкой, и минуты сьюта выглядели пустотой на шкале.
         dur = round(time.monotonic() - t0, 1)
-        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-3:])
-        ok = r.returncode == 0
-        loop.state.metric(task=task["id"], phase="gate", lane=name, ok=ok,
+        tail = "\n".join(output.strip().splitlines()[-3:])
+        red: dict[str, Any] = {}
+        if not ok:
+            # Путь к логу получает исполнитель, а он отправит прочитанное
+            # стороннему модельному API: секреты вычищаются и на диске. До
+            # обрезки и построчного отбора: ключ PEM занимает много строк.
+            output = helpers.scrub(_ANSI.sub("", output))
+            log, cut = _write_log(loop, task["id"], output)
+            header = [f"[lane {name}]"] if name != "main" else []
+            if expired:
+                header.append(f"[таймаут: команда убита через {timeout} с]")
+            footer = f"полный лог: {log}" + (
+                " (обрезан: середина вырезана)" if cut else "")
+            tail, error = _excerpt(output, header, footer)
+            red = {"log": log, "excerpt": tail[:1500], "error": error,
+                   "truncated": cut}
+        loop.state.metric(task=task["id"], phase="gate", lane=name, ok=ok, **red,
                           dur_s=dur, tail=tail[:300])
         if not ok:
-            if name != "main":
-                tail = f"[lane {name}]\n{tail}"
+            if expired:
+                # Исход задачи прежний: исключение разбирает Loop.run.
+                raise expired
             break
         if name == "main":
             green_tail = tail
