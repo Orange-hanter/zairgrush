@@ -8,7 +8,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3ecbe0.svg" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/status-experimental-ff9d54.svg" alt="status: experimental">
-  <img src="https://img.shields.io/badge/tests-1139%20passed-4a2e78.svg" alt="tests: 1139 passed">
+  <a href="https://github.com/Orange-hanter/zairgrush/actions/workflows/check.yml"><img src="https://github.com/Orange-hanter/zairgrush/actions/workflows/check.yml/badge.svg" alt="check"></a>
 </p>
 
 ---
@@ -27,7 +27,7 @@
   не переводится.
 - **Claude Code** — ревьюер: строго read-only, смотрит только `git diff` и
   выносит структурированный verdict (severity/category по закрытому enum'у).
-- Между ними — тонкий Python-оркестратор (`swarm`, ~300–500 строк): сам
+- Между ними — тонкий Python-оркестратор (`swarm`, около 21 тысячи строк): сам
   оркестратор не содержит LLM, только гоняет subprocess'ы, перекладывает
   файлы состояния и следит за стоп-условиями (бюджет, `max_iterations`,
   детект топтания). Вся «умность» — в агентах.
@@ -90,8 +90,9 @@ python3 -m pytest
 
 Проект **экспериментальный** (`draft`), активно меняется — см. `version`/
 `updated` во frontmatter каждого документа и журналы изменений в их конце.
-Автотесты `tools/swarm`: 1208 passed + 492 subtests (+10 skipped: tree-sitter опционален) — одна команда
-`cd tools/swarm && ./check.sh` (линт → типы → тесты).
+Проверка `tools/swarm` — одна команда `cd tools/swarm && ./check.sh` (линт →
+типы → тесты); инструменты с точными версиями — в
+[`requirements-dev.txt`](tools/swarm/requirements-dev.txt).
 
 Открытые решения помечены в документах как «на утверждение» / «проект
 значений» — это осознанно незакрытые вопросы, а не недосмотр.

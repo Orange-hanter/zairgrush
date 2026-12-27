@@ -40,7 +40,7 @@ Kimi Code (исполнитель по умолчанию, модель K3), о�
 требует, чтобы тесты это заметили. Новая подсистема дописывает туда свои
 мутации; непойманная мутация — дыра в наборе тестов, а не мелочь. Отдельно: `.venv/bin/ruff check swarm/ tests/`,
 `.venv/bin/mypy` (strict), `python3 -m pytest`. Инструменты ставятся в
-`.venv` (`uv venv .venv && uv pip install --python .venv ruff mypy`);
+`.venv` (`uv venv .venv && uv pip install --python .venv -r requirements-dev.txt`);
 в git `.venv` не попадает.
 
 Наблюдаемость — `tools/swarm/swarm/obs.py`: журнал фактов (`run.jsonl`,

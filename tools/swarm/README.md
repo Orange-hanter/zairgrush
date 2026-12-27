@@ -7,7 +7,7 @@ CLI `swarm` и оркестратор мультиагентной петли р
 оператора — `08-operators-guide.md`.
 
 Проверка — одна команда: `./check.sh` (линт → типы → тесты). Инструменты
-ставятся в `.venv`: `uv venv .venv && uv pip install --python .venv ruff mypy pytest`.
+ставятся в `.venv`: `uv venv .venv && uv pip install --python .venv -r requirements-dev.txt`.
 
 Автодополнение (zsh): `swarm completion zsh --install`, затем в `~/.zshrc`
 до `compinit` — `fpath=(~/.zfunc $fpath)`. Tab подсказывает id задач,

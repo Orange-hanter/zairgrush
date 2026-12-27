@@ -783,8 +783,8 @@ def main(argv: list[str] | None = None) -> int:
     # обход обёртки swarm-cli (та отправляет __complete в clitab сразу).
     # Скрытая команда, а не подпарсер: в --help ей не место.
     if argv[:1] == ["__complete"]:
-        code: int = load_mod("clitab").main(argv)
-        return code
+        tab_code: int = load_mod("clitab").main(argv)
+        return tab_code
     args = build_parser().parse_args(argv)
     # Диагностика включается ЗДЕСЬ, в единственной точке входа: модули
     # грузятся по путям и не знают, где состояние прогона, а знать
@@ -797,7 +797,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         log.exception("реестр стендов не обновлён")
     try:
-        code = args.func(args)
+        code: int = args.func(args)
     except state_mod.StateError as e:
         print(f"состояние: {e}", file=sys.stderr)
         return 2
