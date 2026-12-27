@@ -32,7 +32,7 @@ Kimi Code (исполнитель по умолчанию, модель K3), о�
 - `tools/swarm/` — сама реализация: CLI `swarm`, оркестратор, индексация кода, тесты (`pytest`, `tools/swarm/tests/`), JSON-схемы контрактов (`tools/swarm/schemas/`);
 - `stands/<проект>/` — готовые стенды: эталонный `swarm.toml` плюс README
   с порядком развёртывания и списком мин конкретного репозитория
-  (`stands/cod-doc/`);
+  (`stands/cod-doc/`; `stands/factory/` — эталон фабрики на OpenRouter для любого репозитория);
 - ADR — единая нумерация: канон — таблица `adr` в БД cod-doc (ADR-025), `docs/adr/ADR-NNN.md` — её проекции (ADR-001…028; часть 001–013 superseded переизданиями 015–024, граф — `cod-doc adr graph -p zairgrush`). `experiments/adr/NNN-*.md` — заглушки-переадресации со старыми именами файлов; новые ADR — только `cod-doc adr new`; `experiments/findings.jsonl` — сырой журнал наблюдений; `experiments/goldset/` — замороженный золотой набор ревью PILOT-1; `experiments/reviewarm/` — харвестер и отчёт нулевого шага дешёвого контура (`replay.py`, `analyze.py`, `bakeoff.py`, `REPORT.md` — в git; артефакты прогона в `out*/` — нет). Рабочие стенды экспериментов (`experiments/stand*`, `bench/`, `repomap/` и т.п.) — воспроизводимый scratch, в git не попадают (`.gitignore`).
 
 Проверка — одна команда: `cd tools/swarm && ./check.sh` (линт → типы →
