@@ -463,6 +463,22 @@ class TestDiffCannotBeHidden(GitCase):
         subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
         self.assertEqual(loop.integrity_check(), [])
 
+    def test_restore_command_is_safe_for_the_shell(self):
+        key = "diff.x;touch y.command"
+        git(self.root, "config", key, "a")
+        git(self.root, "config", "--add", key, "b c")
+        loop = self.armed(self.root, self.state)
+        for change in (["--replace-all", key, "z"], ["--unset-all", key]):
+            git(self.root, "config", *change)
+            command = " ".join(loop.integrity_check()).split("вернуть: ")[1]
+            subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
+            self.assertEqual(loop.integrity_check(), [])
+        git(self.root, "config", "diff.z;touch y.command", "new")
+        command = " ".join(loop.integrity_check()).split("вернуть: ")[1]
+        subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
+        self.assertEqual(loop.integrity_check(), [])
+        self.assertFalse((self.root / "y.command").exists())
+
     def test_merge_marker_in_linked_worktree(self):
         linked = self.root / ".swarm" / "linked"
         git(self.root, "worktree", "add", "-q", "--detach", str(linked))
@@ -641,16 +657,13 @@ class TestAttributesCannotHideText(GitCase):
     def test_real_binaries_stay_collapsed(self):
         head = "строка\n" * 50
         (self.root / "blob.py").write_bytes(head.encode() + b"\0")
-        (self.root / "latin.py").write_bytes("caf\xe9\n".encode("latin-1"))
         self.commit_all("base")
         self.create(".gitattributes", "*.py -diff\n")
         # NUL остаётся вне ханка: судить по всему файлу, а не по правке.
         (self.root / "blob.py").write_bytes(
             b"new\n" + head.encode() + b"\0")
-        (self.root / "latin.py").write_bytes("th\xe9\n".encode("latin-1"))
         diff = self.state.work_diff()
-        for name in ("blob.py", "latin.py"):
-            self.assertIn(f"Binary files a/{name} and b/{name} differ", diff)
+        self.assertIn("Binary files a/blob.py and b/blob.py differ", diff)
 
     def test_file_replaced_by_directory_keeps_its_binary_collapsed(self):
         self.create(".gitattributes", "* -diff\n")
@@ -662,6 +675,19 @@ class TestAttributesCannotHideText(GitCase):
         diff = self.state.work_diff()
         self.assertIn("-text = 1", diff)
         self.assertIn("Binary files /dev/null and b/thing/b.bin differ", diff)
+
+    def test_cp1251_text_is_shown_and_committed(self):
+        self.create(".gitattributes", "marked.py -diff\n")
+        for name in ("marked.py", "plain.py"):
+            (self.root / name).write_bytes(
+                f"{name} = 'привет'\n".encode("cp1251"))
+        diff = self.state.work_diff()
+        self.assertIn("+marked.py = '", diff)
+        self.assertIn("+plain.py = '", diff)
+        self.assertNotIn("Binary files", diff)
+        self.loop.agents = type("A", (), {
+            "commit_message": staticmethod(lambda task, diff: "msg")})()
+        self.assertIsNotNone(self.loop.commit(dict(self.TASK)))
 
     def test_unmarked_files_read_byte_for_byte_as_before(self):
         self.create(".gitattributes", "hidden.py -diff\n")

@@ -37,7 +37,9 @@ def sh(loop: LoopLike, cmd: list[str],
         # check=False намеренно: `sh` — общий раннер, и КАЖДЫЙ вызывающий
         # смотрит returncode сам (ветвление по коду — суть половины
         # проверок петли). Исключение здесь лишило бы их этой ветки.
+    # errors="replace": текст в cp1251 в диффе или выводе — не авария.
     return subprocess.run(cmd, capture_output=True, text=True,
+                          errors="replace",
                           cwd=loop.state.root, timeout=timeout,
                           check=False)
 
@@ -86,6 +88,71 @@ def tree_key(loop: LoopLike, cmd: list[str]) -> str | None:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+LANE_KEYS = frozenset({"name", "command", "when", "paths", "timeout"})
+
+
+def _strings(value: Any) -> bool:
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(x, str) for x in value))
+
+
+def lanes_error(lanes: Any) -> str | None:
+    """Что не так с `[[gate_lanes]]`; None — форма верна."""
+    if not isinstance(lanes, list):
+        return "gate_lanes — массив таблиц [[gate_lanes]]"
+    seen: set[str] = set()
+    for i, lane in enumerate(lanes, 1):
+        if not isinstance(lane, dict):
+            return f"gate_lanes №{i}: не таблица"
+        name = lane.get("name")
+        # "main" занято: так в метриках называется gate_command.
+        if (not isinstance(name, str) or name == "main"
+                or not re.fullmatch(r"[a-z0-9-]+", name)):
+            return f"gate_lanes №{i}: name обязателен, [a-z0-9-], не «main»"
+        where = f"gate_lanes «{name}»"
+        if name in seen:
+            return f"{where}: дубликат name"
+        seen.add(name)
+        unknown = sorted(set(lane) - LANE_KEYS)
+        if unknown:
+            return f"{where}: незнакомые ключи ({', '.join(unknown)})"
+        if not _strings(lane.get("command")):
+            return f"{where}: command — непустой список аргументов"
+        when = lane.get("when", "paths")
+        if when not in ("paths", "always"):
+            return f"{where}: when = {when!r}, допустимо paths или always"
+        if (when == "paths" or "paths" in lane) and not _strings(lane.get("paths")):
+            return f"{where}: paths — непустой список glob (when = paths)"
+        limit = lane.get("timeout", 1)
+        if type(limit) not in (int, float) or limit <= 0:
+            return f"{where}: timeout — положительное число секунд"
+    return None
+
+
+def _may_overlap(path: str, pattern: str) -> bool:
+    """Может ли путь задачи или диффа попасть под glob лейна.
+
+    Путь задачи сам бывает glob-ом. Тогда сравниваются литеральные начала
+    до первого спецсимвола: в сомнении лейн запускается.
+    """
+    if not any(c in path for c in "*?["):
+        return fnmatch.fnmatch(path, pattern)
+    a, b = (re.split(r"[*?\[]", s, maxsplit=1)[0] for s in (path, pattern))
+    return a.startswith(b) or b.startswith(a)
+
+
+def selected_lanes(loop: LoopLike, task: dict[str, Any]) -> list[dict[str, Any]]:
+    lanes = loop.config.get("gate_lanes") or []
+    if not lanes:
+        return []
+    paths = [str(p) for p in task.get("paths") or []]
+    paths += [p for p in loop.state.changed_files()
+              if not state_mod.owned_by_loop(p)]
+    return [lane for lane in lanes
+            if lane.get("when") == "always"
+            or any(_may_overlap(p, g) for p in paths for g in lane["paths"])]
+
+
 def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
     cmd = loop.config.get("gate_command") or [
         "python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]
@@ -99,27 +166,44 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
     # новая попытка, а не справка. Кэш сбрасывает запуск исполнителя
     # (Loop._implement_with_quota_wait): он волен менять и игнорируемые
     # файлы, которых отпечаток не видит.
+    lanes = selected_lanes(loop, task)
     reuse = bool(loop.config.get("gate_reuse", True))
-    key = tree_key(loop, cmd) if reuse else None
+    # Команды выбранных лейнов — часть отпечатка: зелёный без лейна не
+    # годится там, где лейн выбран.
+    checked = [*cmd, *(a for lane in lanes
+                       for a in ("[lane]", lane["name"], *lane["command"]))]
+    key = tree_key(loop, checked) if reuse else None
     if key is not None and key == loop.gate_green:
-        loop.state.metric(task=task["id"], phase="gate", ok=True, reused=True,
-                          dur_s=0.0, tail="")
+        loop.state.metric(task=task["id"], phase="gate", lane="main", ok=True,
+                          reused=True, dur_s=0.0, tail="")
         return True, loop.gate_green_tail
-    # Отметка о настоящем (state.phase): полный сьют идёт минутами, и
-    # без неё доска весь гейт показывает последний завершённый раунд.
-    t0 = time.monotonic()
-    with loop.state.phase("gate", task["id"]):
-        r = loop.sh(cmd, timeout=int(loop.config.get("gate_timeout", 900)))
-    # Длительность пишется наравне с исполнителем и ревью: без неё доска
-    # рисовала гейт засечкой, и минуты сьюта выглядели пустотой на шкале.
-    dur = round(time.monotonic() - t0, 1)
-    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-3:])
-    ok = r.returncode == 0
+    limit = int(loop.config.get("gate_timeout", 900))
+    steps = [("main", cmd, limit)]
+    steps += [(lane["name"], lane["command"], lane.get("timeout", limit))
+              for lane in lanes]
+    green_tail = ""
+    for name, argv, timeout in steps:
+        # Отметка о настоящем (state.phase): полный сьют идёт минутами, и
+        # без неё доска весь гейт показывает последний завершённый раунд.
+        t0 = time.monotonic()
+        with loop.state.phase("gate", task["id"]):
+            r = loop.sh(argv, timeout=timeout)
+        # Длительность пишется наравне с исполнителем и ревью: без неё доска
+        # рисовала гейт засечкой, и минуты сьюта выглядели пустотой на шкале.
+        dur = round(time.monotonic() - t0, 1)
+        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-3:])
+        ok = r.returncode == 0
+        loop.state.metric(task=task["id"], phase="gate", lane=name, ok=ok,
+                          dur_s=dur, tail=tail[:300])
+        if not ok:
+            if name != "main":
+                tail = f"[lane {name}]\n{tail}"
+            break
+        if name == "main":
+            green_tail = tail
     loop.gate_green = key if ok else None
-    loop.gate_green_tail = tail if ok else ""
-    loop.state.metric(task=task["id"], phase="gate", ok=ok, dur_s=dur,
-                      tail=tail[:300])
-    return ok, tail
+    loop.gate_green_tail = green_tail if ok else ""
+    return ok, green_tail if ok else tail
 
 # Только то, что меняет видимое в `status` и `diff`: весь конфиг целиком даёт
 # ложные нарушения (husky пишет core.hooksPath, `push -u` — branch.*).
@@ -170,10 +254,12 @@ def _restore_hint(loop: LoopLike, key: tuple[str, str, str],
     target = shlex.quote(where)
     if kind == "config":
         cmd = f"git config --file {target}"
+        # Подсекция может содержать метасимволы, а строку вставляют в shell.
+        key_arg = shlex.quote(name)
         if old is None:
-            return f"{name} в {where}: не было; вернуть: {cmd} --unset-all {name}"
-        steps = [f"{cmd} --replace-all {name} {shlex.quote(old[0])}",
-                 *(f"{cmd} --add {name} {shlex.quote(v)}" for v in old[1:])]
+            return f"{name} в {where}: не было; вернуть: {cmd} --unset-all {key_arg}"
+        steps = [f"{cmd} --replace-all {key_arg} {shlex.quote(old[0])}",
+                 *(f"{cmd} --add {key_arg} {shlex.quote(v)}" for v in old[1:])]
         return (f"{name} в {where}: было {', '.join(map(repr, old))}; "
                 f"вернуть: {' && '.join(steps)}")
     if old is None:

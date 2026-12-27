@@ -414,8 +414,10 @@ class SwarmState:
     def git(self, *args: str, **kw: Any) -> subprocess.CompletedProcess[str]:
         # check=False намеренно: вызывающие ветвятся по returncode
         # (`ls-files --error-unmatch` тем и работает, что падает).
+        # errors="replace": дифф с текстом в cp1251 обязан дойти до ревьюера.
         return subprocess.run(["git", *args], cwd=self.root,
-                              capture_output=True, text=True, check=False, **kw)
+                              capture_output=True, text=True, errors="replace",
+                              check=False, **kw)
 
     def changed_files(self) -> list[str]:
         """Пути, изменённые в рабочем дереве, ПОИМЁННО.
@@ -463,10 +465,7 @@ class SwarmState:
              "--", *specs], cwd=self.root, capture_output=True, check=False)
         if r.returncode != 0:
             raise StateError(f"git diff --text не отработал (код {r.returncode})")
-        try:
-            r.stdout.decode()
-        except UnicodeDecodeError:
-            return False
+        # Критерий самого git: бинарник — это NUL, а не «не utf-8».
         return b"\0" not in r.stdout
 
     def review_diff(self, *revs: str, paths: list[str]) -> str:
@@ -474,7 +473,7 @@ class SwarmState:
 
         Атрибут `-diff` (любой .gitattributes или info/attributes) прячет
         текст за «Binary files differ» — такие файлы показываются с --text.
-        Настоящие бинарники (NUL или не utf-8) остаются свёрнутыми.
+        Настоящие бинарники (с NUL) остаются свёрнутыми.
         """
         def render(specs: list[str], *extra: str) -> str:
             return self.checked_git("diff", *DIFF_FLAGS, *extra, *revs,

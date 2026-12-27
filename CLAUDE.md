@@ -26,6 +26,7 @@ Kimi Code (исполнитель по умолчанию, модель K3), о�
 - `13-findings-taxonomy.md` — единая таксономия находок (severity/category вердикта, kind журнала, панель/адъюдикатор, goldset);
 - `14-kimi-vs-sonnet-contest.md` — состязание Kimi 2.8 Code vs Claude Sonnet 5 (4 дисциплины, слепое судейство);
 - `15-field-audit-zeuslogic.md` — полевой аудит петли по сессии ZeusLogic 2026-09-20 (16 задач, $58.13): минусы по коду и журналам, из них задачи AUD-001…004;
+- `17-code-factory-plan.md` — план фабрики кода на моделях OpenRouter: исполнитель OpenCode + DeepSeek, верификатор двумя дешёвыми моделями, конвейер стадий против измеренных потерь качества, конфиг стенда, вопросы владельцу; задачи — план cod-doc «Фабрика кода на моделях OpenRouter»;
 - `MASTER.md` — реестр cod-doc (хэши документов, журнал действий); `AGENTS.md` — входной гид для любого coding-агента (ZCode читает его автоматически);
 - `.cursor/mcp.json` / `.kimi-code/mcp.json` / `.zcode/config.json` — MCP-хосты IDE: `cod-doc` (слаг `zairgrush`) и `ai-reviewer` (превью, `REVIEW_MCP_ROOT` = этот репозиторий). Не merge-гейт. Пути в этих файлах абсолютные и machine-local (`/Users/dakh/...`) — осознанно: MCP-хосты не раскрывают `${workspaceFolder}`/env-плейсхолдеры; на другой машине конфиги правятся под локальный layout, это не переносимая часть репозитория;
 - `tools/swarm/` — сама реализация: CLI `swarm`, оркестратор, индексация кода, тесты (`pytest`, `tools/swarm/tests/`), JSON-схемы контрактов (`tools/swarm/schemas/`);

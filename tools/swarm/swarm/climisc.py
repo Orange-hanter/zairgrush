@@ -427,6 +427,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         )
         print(f"[ПРОБЛ] gate: {gate_cmd!r} — нужен СПИСОК аргументов")
+    lanes = cfg.get("gate_lanes") or []
+    for lane in lanes:
+        scope = ("всегда" if lane.get("when") == "always"
+                 else ", ".join(lane["paths"]))
+        print(f"[  ok ] лейн {lane['name']} ({scope}): {' '.join(lane['command'])}")
+    if not any(lane.get("when") == "always" for lane in lanes):
+        print('[ПРЕД] нет лейна с when = "always": гейт не запускает приложение')
     st = cli.state_mod.SwarmState(root)
     print(f"[  ok ] состояние: {st.dir}")
     # Политика денег — то, о чём спрашивают доктора чаще всего постфактум
@@ -614,6 +621,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         task_body = op.get("task") or {}
         print(f"  {op['op']:6} {op['id']}  {task_body.get('title', '')[:60]}")
         print(f"         reason: {op['reason'][:150]}")
+        for line in planner.dropped_lines(task_body):
+            print(f"         {line}")
         # Спутники границы — совет, а не запрет (§3.1.1). На PILOT-1 семь
         # споров из семи были признаны: граница ставилась неверно, и
         # каждый спор стоил раунда плюс ожидания человека. Здесь это

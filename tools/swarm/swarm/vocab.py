@@ -18,6 +18,7 @@
 задача заголовком.
 """
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -172,6 +173,20 @@ def _seq(value: Any) -> list[Any]:
     return [value]
 
 
+def lane_label(lane: Any) -> str:
+    """Имя лейна гейта для человека; у gate_command («main») подписи нет."""
+    return "" if lane in (None, "", "main") else f"лейн {lane}"
+
+
+def lane_field(tail: str | None) -> dict[str, str]:
+    """Поле `lane` записи журнала по первой строке хвоста гейта.
+
+    Берётся до обрезки хвоста: в записи первая строка могла бы не уцелеть.
+    """
+    found = re.match(r"\[lane ([a-z0-9-]+)\]\n", tail or "")
+    return {"lane": found.group(1)} if found else {}
+
+
 # --- шаблоны фраз --------------------------------------------------------
 #
 # Каждый возвращает (фраза, названные поля). Второе — не украшение: по
@@ -309,12 +324,14 @@ def _verification(r: dict[str, Any]) -> tuple[str, set[str]]:
     return text, {"round", "requested", "executed", "touched_by_checks"}
 
 
-def _baseline_red(_r: dict[str, Any]) -> tuple[str, set[str]]:
+def _baseline_red(r: dict[str, Any]) -> tuple[str, set[str]]:
     # Хвост гейта (`output`) намеренно назван, но не показан: это сотни
     # строк вывода тестов, место которым в `.swarm/log`, а не в строке.
     text = ("baseline красный до начала работы — задача не запускалась "
             "(это поломка репозитория, а не агента)")
-    return text, {"output"}
+    if lane := lane_label(r.get("lane")):
+        text += f"; красный {lane}"
+    return text, {"output", "lane"}
 
 
 def _crashed(r: dict[str, Any]) -> tuple[str, set[str]]:
@@ -360,9 +377,11 @@ def _gate_failed(r: dict[str, Any]) -> tuple[str, set[str]]:
     # Хвост вывода тестов уже обрезан писателем записи; здесь он нужен,
     # потому что именно по нему оператор понимает, ЧЕМ гейт красный.
     text = f"гейт красный в раунде {r.get('round')}"
+    if lane := lane_label(r.get("lane")):
+        text += f" ({lane})"
     if r.get("tail"):
         text += f": {_s(r['tail'])}"
-    return text, {"round", "tail"}
+    return text, {"round", "tail", "lane"}
 
 
 def _scope_violation(r: dict[str, Any]) -> tuple[str, set[str]]:

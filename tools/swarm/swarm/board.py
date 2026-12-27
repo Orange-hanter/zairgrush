@@ -349,7 +349,8 @@ def _timeline(metrics: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "cost": _num(m.get("cost_usd")),
                 "verdict": m.get("verdict"),
                 "reused": bool(m.get("reused")),
-                "note": str(m.get("reason") or m.get("run_reason") or ""),
+                "note": str(m.get("reason") or m.get("run_reason")
+                            or vocab.lane_label(m.get("lane"))),
             }
         )
     return sorted(segs, key=lambda s: (s["t0"], s["t1"]))
@@ -374,9 +375,14 @@ def _totals(
             row["n"] += 1
             row["cost"] += _num(m.get("cost_usd")) or 0.0
             row["sec"] += _num(m.get("wall_s")) or _num(m.get("dur_s")) or 0.0
-        if phase == "gate":
+        if phase == "gate" and not vocab.lane_label(m.get("lane")):
             gate["ok" if m.get("ok") else "fail"] += 1
             gate["reused"] += 1 if m.get("reused") else 0
+        elif phase == "gate" and not m.get("ok"):
+            # Счёт по прогонам гейта: красный лейн идёт после зелёной
+            # основной команды и переводит тот же прогон в красные.
+            gate["ok"] -= 1
+            gate["fail"] += 1
         for key, field in (
             ("in", "tokens_in"),
             ("out", "tokens_out"),
@@ -515,7 +521,9 @@ def collect(root: str | pathlib.Path) -> dict[str, Any]:
             {
                 "ts": (m.get("ts") or "")[11:19],
                 "iter": m.get("iter"),
-                "phase": PHASE_RU.get(_key(m, "phase"), m.get("phase")),
+                "phase": " · ".join(filter(None, (
+                    str(PHASE_RU.get(_key(m, "phase"), m.get("phase"))),
+                    vocab.lane_label(m.get("lane"))))),
                 "result": (
                     m.get("verdict")
                     or m.get("reason")
