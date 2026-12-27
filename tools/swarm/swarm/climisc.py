@@ -427,6 +427,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         )
         print(f"[ПРОБЛ] gate: {gate_cmd!r} — нужен СПИСОК аргументов")
+    lanes = cfg.get("gate_lanes") or []
+    for lane in lanes:
+        scope = ("всегда" if lane.get("when") == "always"
+                 else ", ".join(lane["paths"]))
+        print(f"[  ok ] лейн {lane['name']} ({scope}): {' '.join(lane['command'])}")
+    if not any(lane.get("when") == "always" for lane in lanes):
+        print('[ПРЕД] нет лейна с when = "always": гейт не запускает приложение')
     st = cli.state_mod.SwarmState(root)
     print(f"[  ok ] состояние: {st.dir}")
     # Политика денег — то, о чём спрашивают доктора чаще всего постфактум
