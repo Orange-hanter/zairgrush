@@ -37,6 +37,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import engines  # noqa: E402
+import gitguard  # noqa: E402
 import modlock  # noqa: E402
 import pathsafe  # noqa: E402
 import spending  # noqa: E402
@@ -195,7 +196,9 @@ def write_tests(
     with engines.prompt_delivery(engine, text) as dlv:
         cmd = engines.executor_argv(engine, model, dlv, agents.config, schema,
                                     cwd=work)
-        run = drv.start(cmd, parser=parser, stdin_text=dlv.stdin)
+        run = drv.start(
+            cmd, parser=parser, stdin_text=dlv.stdin,
+            env=gitguard.for_call(agents.state, agents.config, work) or None)
         result = run.collect(extract)
     # id задачи — данные недоверенные: в имя файла только через санитайзер,
     # иначе '../..' в id уводил запись лога за пределы каталога состояния.

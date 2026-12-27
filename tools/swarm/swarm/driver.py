@@ -24,7 +24,7 @@ import queue
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 TEXT, TOOL_CALL, TOOL_RESULT, USAGE, DONE, ERROR = (
@@ -278,7 +278,7 @@ class Run:
                  parser: Callable[[str], Event | None],
                  silence_timeout: float, wall_clock_cap: float,
                  stdin_text: str | None = None,
-                 env: dict[str, str] | None = None,
+                 env: Mapping[str, str | None] | None = None,
                  stderr_event: Callable[[str], str | None] | None = None) -> None:
         self.cmd = cmd
         self.stderr_event = stderr_event
@@ -300,7 +300,9 @@ class Run:
         # не пользуется.
         self.proc = subprocess.Popen(
             cmd, cwd=cwd,
-            env={**os.environ, **env} if env else None,
+            # None в добавке убирает унаследованную переменную.
+            env={k: v for k, v in {**os.environ, **env}.items()
+                 if v is not None} if env else None,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -488,7 +490,7 @@ class AgentDriver:
     def start(self, cmd: list[str],
               parser: Callable[[str], Event | None] = parse_kimi,
               stdin_text: str | None = None,
-              env: dict[str, str] | None = None,
+              env: Mapping[str, str | None] | None = None,
               stderr_event: Callable[[str], str | None] | None = None) -> Run:
         return Run(cmd, self.cwd, parser, self.silence_timeout,
                    self.wall_clock_cap, stdin_text=stdin_text, env=env,

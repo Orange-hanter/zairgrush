@@ -6,6 +6,7 @@ agents.py: функции получают объект Agents первым ар
 import ast
 import contextlib
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -20,7 +21,9 @@ _HERE = str(HERE)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import closecheck  # noqa: E402
 import engines  # noqa: E402
+import gitguard  # noqa: E402
 import modlock  # noqa: E402
 import parsing as parsing_mod  # noqa: E402
 import pathsafe  # noqa: E402
@@ -90,6 +93,8 @@ def implement(
     )
     work = str(getattr(agents, "work_root", None) or agents.state.root)
     schema = report_schema() if kind == "claude" else ""
+    if schema and closecheck.enabled(agents.config):
+        schema = closecheck.extend_schema(schema, "report")
     # Разборщик потока и способ достать отчёт — свойства ДВИЖКА, а не
     # роли: у kimi финальный JSON лежит в assistant-событии, у claude —
     # в конверте финального result-события (тот же путь, которым живёт
@@ -117,6 +122,11 @@ def implement(
         )
         # Пока идёт вызов — единственная запись о происходящем: метрика
         # появится только после (state.phase).
+        guard = gitguard.for_call(
+            agents.state, agents.config, work,
+            {**os.environ, **start_kw.get("env", {})})
+        if guard:
+            start_kw["env"] = {**start_kw.get("env", {}), **guard}
         with agents.state.phase("implement", task["id"], iter=iteration,
                                 engine=engine, model=model or None):
             run = drv.start(cmd, parser=parser, stdin_text=dlv.stdin,
@@ -259,7 +269,8 @@ def zcode_outcome(result: Any) -> tuple[dict[str, Any] | None, str, dict[str, An
     return report, reason, facts
 
 
-def opencode_cost(tokens: dict[str, int], price: list[float]) -> float:
+def opencode_cost(tokens: dict[str, int],
+                  price: tuple[float, float, float]) -> float:
     """$ по прайсу закреплённого провайдера: поле cost у OpenCode равно нулю
     для модели, объявленной в конфиге. Запись кэша — по цене входа."""
     into, out, cached = price
@@ -269,7 +280,7 @@ def opencode_cost(tokens: dict[str, int], price: list[float]) -> float:
 
 
 def opencode_stop(
-    agents: AgentsLike, price: list[float]
+    agents: AgentsLike, price: tuple[float, float, float]
 ) -> Callable[[Any], str | None]:
     """Останов по ходу потока: деньги, зацикливание, шаги."""
     cap = spending.call_cap(agents.config, "executor_budget_usd")
@@ -318,7 +329,11 @@ def opencode_call(
         env = engines.opencode_env(agents.config, model, xdg)
         engines.check_opencode_version(env)
         engines.opencode_seed(xdg)
-        price = engines.openrouter_model(agents.config, model)["price"]
+        # Только имена: значения убранных переменных не пишутся никуда.
+        dropped = sorted(k for k, v in env.items() if v is None)
+        if dropped:
+            agents.state.log("env_scrubbed", names=dropped)
+        price = engines.openrouter_model(agents.config, model).price
         yield (
             {"env": env, "stderr_event": agents.driver.opencode_stderr_error},
             {"stop_when": opencode_stop(agents, price)},
@@ -340,7 +355,7 @@ def opencode_outcome(
         facts = {"cost_unknown": True,
                  "cost_cap": agents.config.get("executor_budget_usd")}
     else:
-        price = engines.openrouter_model(agents.config, model)["price"]
+        price = engines.openrouter_model(agents.config, model).price
         facts = {"cost_usd": round(opencode_cost(tokens, price), 6),
                  "tokens_in": tokens["input"],
                  "tokens_out": tokens["output"] + tokens["reasoning"],

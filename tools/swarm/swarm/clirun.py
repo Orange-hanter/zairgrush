@@ -196,7 +196,7 @@ def _key_info(cfg: dict[str, Any]) -> dict[str, Any] | None:
     orconfig = cli.load_mod("orconfig")
     try:
         info: dict[str, Any] = cli.load_mod("orclient").key_info(
-            orconfig.key_url(cfg), orconfig.api_key(cfg))
+            orconfig.base_url(cfg), orconfig.api_key(cfg))
     except Exception as e:  # noqa: BLE001 — граница деградации
         cli.log.warning("ключ OpenRouter не проверен", exc_info=True)
         cli.ui(f"ВНИМАНИЕ: ключ OpenRouter не проверен: {str(e)[:300]}")

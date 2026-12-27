@@ -157,7 +157,7 @@ def _doctor_live(
         print("[ опц ] ролей на OpenRouter нет — запросов не было")
     for slug in models:
         try:
-            url = orconfig.key_url(cfg)
+            url = orconfig.base_url(cfg)
             provider = orconfig.provider_object(cfg, slug)
             key = orconfig.api_key(cfg)
             reply = orclient.chat(url, key, {

@@ -181,7 +181,8 @@ class TestEveryEmittedKindIsNamed(unittest.TestCase):
         "executor_denied", "verdict_salvaged", "futile_exhausted",
         "tests_authored", "tests_not_authored", "agent_gave_up",
         "review_deferred", "review_immediate", "batch_review",
-        "batch_review_failed", "batch_fix_created",
+        "batch_review_failed", "batch_fix_created", "acceptance_unmet",
+        "acceptance_evidence_missing", "acceptance_undeclared",
     ]
 
     def test_every_emitted_kind_has_a_russian_name(self):

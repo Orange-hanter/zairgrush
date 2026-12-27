@@ -28,7 +28,8 @@ REVIEW_ENGINES = ("claude", "openrouter")
 ROLES = ("review", "confirm", "audit", "arbiter")
 
 TABLE_KEYS = frozenset(
-    {"code", "data_collection", "zdr", "key_env", "base_url", "models"})
+    {"code", "data_collection", "zdr", "key_env", "base_url", "models",
+     "pass_env"})
 MODEL_KEYS = frozenset(
     {"order", "allow_fallbacks", "quantizations", "reasoning", "price",
      "max_tokens"})
@@ -141,6 +142,8 @@ def validate(config: dict[str, Any]) -> list[str]:
             out.append(f'[openrouter]: {key} — "deny" или "allow"')
     if not isinstance(table.get("zdr", False), bool):
         out.append("[openrouter]: zdr — true или false")
+    if not _strings(table.get("pass_env", [])):
+        out.append("[openrouter]: pass_env — список имён переменных")
     # Значение не печатается: сюда по ошибке вписывают сам ключ.
     env_name = table.get("key_env", DEFAULT_KEY_ENV)
     if not (isinstance(env_name, str)
@@ -175,22 +178,28 @@ def _table(config: dict[str, Any]) -> dict[str, Any]:
     return table if isinstance(table, dict) else {}
 
 
-def key_url(config: dict[str, Any]) -> str:
-    """base_url для запроса с ключом вне ролей; небезопасный — отказ."""
-    url = base_url(config)
-    if not safe_url(url):
-        msg = "openrouter.base_url небезопасен — ключ не отправлен"
-        raise ValueError(msg)
-    return url
-
-
 def allowed(config: dict[str, Any]) -> bool:
     """Отпущен ли код стенда в OpenRouter. Умолчание — нет."""
     return _table(config).get("code") == "allow"
 
 
+def pass_env(config: dict[str, Any]) -> list[str]:
+    """Секреты, которые оператор отдаёт процессу исполнителя по имени."""
+    names = _table(config).get("pass_env", [])
+    # Строка вместо списка пропустила бы всё, что является её подстрокой.
+    if not _strings(names):
+        msg = "[openrouter]: pass_env — список имён переменных"
+        raise engines.EngineError(msg)
+    return list(names)
+
+
 def base_url(config: dict[str, Any]) -> str:
-    return str(_table(config).get("base_url", DEFAULT_BASE_URL)).rstrip("/")
+    """Адрес, на который уходят ключ и код; небезопасный — отказ."""
+    url = _table(config).get("base_url", DEFAULT_BASE_URL)
+    if not safe_url(url):
+        msg = "[openrouter]: base_url — https:// (http — только localhost)"
+        raise engines.EngineError(msg)
+    return str(url).rstrip("/")
 
 
 def model(config: dict[str, Any], slug: str) -> ModelSpec:

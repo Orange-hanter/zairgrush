@@ -262,6 +262,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         if task.get("status"):
             head += f"  [{vocab.ru(vocab.STATUS_RU, task['status'])}]"
         print(head)
+        for line in cli.load_mod("closecheck").lines(task):
+            print(line)
         for r in groups[tid]:
             print(f"  {str(r.get('ts', ''))[11:19]}  {vocab.narrate(r)}")
         print()

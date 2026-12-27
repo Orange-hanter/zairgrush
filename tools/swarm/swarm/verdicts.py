@@ -188,17 +188,23 @@ def provider_failure(envelope: Any, run_reason: str | None) -> str | None:
     return None
 
 
-def validate_verdict(v: Any) -> bool:
+def item_id(value: Any) -> str:
+    """id из ответа модели: `[a2] ` — тот же пункт, что `A2`."""
+    return str(value).strip().strip("[]").strip().upper()
+
+
+def validate_verdict(v: Any, acceptance_ids: list[str] | None = None) -> bool:
     """Форма И смысл (§4.2): схема не ловит заглушку вроде analysis='test'.
 
     Один список правил на двоих с `verdict_problem`: пока проверка и её
     объяснение были разными кусками кода, они могли разойтись — и тогда
     повтору называлась бы причина, по которой его никто не отвергал.
     """
-    return verdict_problem(v) is None
+    return verdict_problem(v, acceptance_ids) is None
 
 
-def verdict_problem(v: Any) -> str | None:
+def verdict_problem(v: Any,
+                    acceptance_ids: list[str] | None = None) -> str | None:
     """Чем именно вердикт не прошёл — словами, для ПОВТОРНОГО запроса.
 
     `validate_verdict` отвечает «нет», и повтор уходил с тем же самым
@@ -232,6 +238,16 @@ def verdict_problem(v: Any) -> str | None:
                 f"а не разбор")
     if len((v.get("summary") or "").strip()) < MIN_SUMMARY:
         return f"summary короче {MIN_SUMMARY} символов"
+    if acceptance_ids:
+        marks = v.get("acceptance")
+        # str(): вердикт из salvage схему не проходил, id может быть чем угодно.
+        got = {item_id(m.get("id"))
+               for m in (marks if isinstance(marks, list) else [])
+               if isinstance(m, dict)
+               and m.get("met") in ("yes", "no", "unverifiable")}
+        missing = [i for i in acceptance_ids if i not in got]
+        if missing:
+            return f"в acceptance нет пунктов: {', '.join(missing)}"
     return None
 
 
