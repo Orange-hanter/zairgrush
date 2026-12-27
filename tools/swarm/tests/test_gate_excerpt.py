@@ -67,15 +67,17 @@ class TestExcerpt(LaneCase):
         self.assertIn("Error 499 ", tail)
         self.assertTrue(tail.endswith("t-gate-1.log"))
 
-    def test_secrets_and_ansi_leave_the_excerpt_but_not_the_log(self):
+    def test_secrets_and_ansi_reach_neither_the_excerpt_nor_the_log(self):
+        # Путь к логу стоит в выдержке: исполнитель волен его прочитать.
         key = "sk-" + "abcdefghijklmnopqrstuvwx1234"
         tail = self.red(gate_command=py(
             "import sys\n"
             f"sys.stdout.buffer.write(b'\\x1b[31mError\\x1b[0m \\xff {key}\\n')\n"
             "raise SystemExit(1)"))
-        self.assertIn("Error \ufffd [REDACTED]", tail)
-        self.assertNotIn("\x1b", tail)
-        self.assertIn(key.encode(), self.log())
+        for text in (tail, self.log().decode()):
+            self.assertIn("Error \ufffd", text)
+            self.assertNotIn(key, text)
+            self.assertNotIn("\x1b", text)
 
     def test_second_red_run_keeps_the_first_log(self):
         self.red(gate_command=py("print('first'); raise SystemExit(1)"))

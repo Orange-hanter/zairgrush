@@ -169,7 +169,7 @@ def _text(value: str | bytes | None) -> str:
 
 
 def _write_log(loop: LoopLike, tid: Any, output: str) -> tuple[str, bool]:
-    """Полный вывод красного прогона; (путь от корня, обрезан ли)."""
+    """Полный вывод красного прогона без секретов; (путь от корня, обрезан ли)."""
     data = output.encode("utf-8")
     cut = len(data) > LOG_CAP
     if cut:
@@ -189,13 +189,8 @@ def _write_log(loop: LoopLike, tid: Any, output: str) -> tuple[str, bool]:
 
 
 def _excerpt(output: str, header: list[str], footer: str) -> tuple[str, str]:
-    """Выдержка для исполнителя и первая строка ошибки.
-
-    Уходит стороннему модели, поэтому секреты вычищаются до отбора строк
-    (ключ PEM занимает несколько).
-    """
-    clean = helpers.scrub(_ANSI.sub("", output)).strip()
-    lines = [line[:300] for line in clean.splitlines()]
+    """Выдержка для исполнителя и первая строка ошибки."""
+    lines = [line[:300] for line in output.strip().splitlines()]
     hits: list[int] = []
     seen: set[str] = set()
     for i, line in enumerate(lines):
@@ -264,6 +259,10 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
         tail = "\n".join(output.strip().splitlines()[-3:])
         red: dict[str, Any] = {}
         if not ok:
+            # Путь к логу получает исполнитель, а он отправит прочитанное
+            # стороннему модельному API: секреты вычищаются и на диске. До
+            # обрезки и построчного отбора: ключ PEM занимает много строк.
+            output = helpers.scrub(_ANSI.sub("", output))
             log, cut = _write_log(loop, task["id"], output)
             header = [f"[lane {name}]"] if name != "main" else []
             if expired:
