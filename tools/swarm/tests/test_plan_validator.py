@@ -382,8 +382,11 @@ class TestRepoMap(unittest.TestCase):
         seen = {}
 
         def fake(cmd, **kw):
+            if cmd[0] == "git":
+                return self.orig_run(cmd, **kw)
             seen.update(kw)
-            return type("R", (), {"stdout": "OK\n", "stderr": ""})()
+            return type("R", (), {"stdout": "OK\n", "stderr": "",
+                                  "returncode": 0})()
         rp.subprocess.run = fake
         return seen
 
@@ -396,6 +399,8 @@ class TestRepoMap(unittest.TestCase):
 
     def test_hanging_suite_degrades_to_honest_unknown(self):
         def hang(cmd, **kw):
+            if cmd[0] == "git":
+                return self.orig_run(cmd, **kw)
             raise rp.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
         rp.subprocess.run = hang
         files, suite = rp.repo_map(self.stand)

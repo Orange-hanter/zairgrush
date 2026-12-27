@@ -645,13 +645,16 @@ def cmd_plan(args: argparse.Namespace) -> int:
     st = cli.state_mod.SwarmState(args.root)
     data = st.load_tasks()
     tasks = data.get("tasks", [])
-    files, suite = planner.repo_map(pathlib.Path(args.root))
     cfg = cli.load_config(args.root)
+    if getattr(args, "from_file", None):
+        return _apply_plan(args, st, cfg, *_plan_from_file(args, tasks))
+    if args.cmd == "plan" and not args.goal:
+        print("нужна --goal или --from", file=sys.stderr)
+        return 2
+    files, suite = planner.repo_map(pathlib.Path(args.root),
+                                    cfg.get("gate_command"))
 
     if args.cmd == "plan":
-        if not args.goal:
-            print("нужна --goal", file=sys.stderr)
-            return 2
         # Память (E9): уроки прошлых прогонов по этой цели — тупики
         # прошлых декомпозиций дороже всего именно планировщику.
         mem_block = cli.load_mod("memory").inject_block(
@@ -693,7 +696,31 @@ def cmd_plan(args: argparse.Namespace) -> int:
         effort=cfg.get("plan_effort"),
         timeout=cfg.get("plan_timeout"),
     )
-    if errs:
+    return _apply_plan(args, st, cfg, diff, errs, reason)
+
+
+def _plan_from_file(
+    args: argparse.Namespace, tasks: list[dict[str, Any]]
+) -> tuple[dict[str, Any] | None, list[str], str | None]:
+    try:
+        diff, errs = cli.load_mod("planner").load_plan(
+            args.from_file, tasks, args.root)
+    except (OSError, ValueError) as e:
+        return None, [f"не читается план {args.from_file}: {e}"], "bad_file"
+    return diff, errs, "invalid" if errs else None
+
+
+def _apply_plan(
+    args: argparse.Namespace, st: Any, cfg: dict[str, Any],
+    diff: dict[str, Any] | None, errs: list[str], reason: str | None,
+) -> int:
+    planner = cli.load_mod("planner")
+    source = getattr(args, "from_file", None)
+    if source and errs:
+        # Автор плана у терминала: вопрос в очереди ему не нужен.
+        print("ПЛАН ОТКЛОНЁН:", *errs, sep="\n  ", file=sys.stderr)
+        return 2
+    if errs or diff is None:
         print("ЭСКАЛАЦИЯ:", *errs, sep="\n  ", file=sys.stderr)
         st.log("plan_failed", mode=args.cmd, reason=reason, errors=errs)
         qid = st.ask("*", "plan_failed", errs[0], mode=args.cmd)
@@ -708,6 +735,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         print(f"         reason: {op['reason'][:150]}")
         for line in planner.dropped_lines(task_body):
             print(f"         {line}")
+        for line in planner.taskspec.warnings(task_body):
+            print(f"         ⚠ постановка: {line}")
         # Спутники границы — совет, а не запрет (§3.1.1). На PILOT-1 семь
         # споров из семи были признаны: граница ставилась неверно, и
         # каждый спор стоил раунда плюс ожидания человека. Здесь это
@@ -730,7 +759,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         st.save_tasks(data)
     st.log(
         "plan_applied",
-        mode=args.cmd,
+        mode="file" if source else args.cmd,
         ops=len(diff["ops"]),
         tasks_after=len(data["tasks"]),
     )

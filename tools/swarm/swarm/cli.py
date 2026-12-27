@@ -529,7 +529,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_pair)
 
     p = sub.add_parser("plan", help="декомпозиция цели в задачи")
-    p.add_argument("--goal", required=True, help="цель прогона одной фразой")
+    p.add_argument("--goal", help="цель прогона одной фразой")
+    p.add_argument(
+        "--from",
+        dest="from_file",
+        metavar="FILE",
+        help="готовый план-дифф (JSON): проверить и применить без вызова модели",
+    )
     p.add_argument(
         "--dry-run",
         action="store_true",
