@@ -125,9 +125,8 @@ def _order(loop: LoopLike, shas: list[str]) -> list[str]:
 
 
 def _touched(loop: LoopLike, sha: str) -> list[str]:
-    out = _git(loop, "diff-tree", "--no-commit-id", "--name-only", "-r",
-               "--root", sha)
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    return state_mod.git_z(loop.state.root, "diff-tree", "--no-commit-id",
+                           "--name-only", "-r", "--root", "-z", sha)
 
 
 def batch_diff(loop: LoopLike, tasks: list[dict[str, Any]]
@@ -151,8 +150,20 @@ def batch_diff(loop: LoopLike, tasks: list[dict[str, Any]]
     parent = _git(loop, "rev-parse", "--verify", "-q",
                   f"{ordered[0]}^").strip()
     base = parent or EMPTY_TREE
-    diff = _git(loop, "diff", base, "HEAD", "--", *sorted(owner),
-                *state_mod.OWNED_EXCLUDE_PATHSPECS)
+    # literal: имя вида `:(exclude)a.py` — файл, а не команда pathspec.
+    specs = [*(f":(top,literal){p}" for p in sorted(owner)),
+             *state_mod.OWNED_EXCLUDE_PATHSPECS]
+    diff = str(loop.state.review_diff(base, "HEAD", paths=specs))
+    # Сверка с plumbing без pathspec и настроек показа: выпавший из диффа
+    # файл пакета одобрялся бы без ревью.
+    differs = {p for p in state_mod.git_z(
+        loop.state.root, "diff-tree", "-r", "-z", "--name-only", base, "HEAD")
+        if p in owner and not state_mod.owned_by_loop(p)}
+    missing = differs - loop.state.review_paths(base, "HEAD", paths=specs)
+    if missing or (differs and not diff.strip()):
+        raise state_mod.StateError(
+            "дифф пакета пуст или неполон, нет файлов: "
+            + ", ".join(repr(p) for p in sorted(missing or differs)))
     return diff, owner
 
 

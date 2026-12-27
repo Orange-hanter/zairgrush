@@ -10,6 +10,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent / "swarm"
 spec = importlib.util.spec_from_file_location("loop", ROOT_DIR / "loop.py")
@@ -788,6 +789,13 @@ class TestKeepBestRollback(unittest.TestCase):
         loop.scope_check = lambda task: (True, [], [])
         loop.commit = lambda task: "abc123"
         loop.cleanup = lambda task, reason: None
+        # У фейкового состояния нет git: патчем служит его же дифф, а
+        # диска для копии нет.
+        patcher = mock.patch.object(lp.gitops, "work_patch",
+                                    lambda _: state.work_diff())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        loop._save_patch = lambda *a: None
         loop._apply_patch = lambda diff: bool(restores.append(diff)) or True
         loop.sh = lambda cmd, timeout=900: type(
             "R", (), {"stdout": "", "returncode": 0})()
