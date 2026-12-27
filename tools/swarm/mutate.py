@@ -387,10 +387,10 @@ MUTATIONS = [
         "swarm/reviewer.py",
         """        free_path(agents.state.dir / "log",
                   f"{stem}-review-stream", ".jsonl").write_text(
-            run.raw_stream(), encoding="utf-8")""",
+            call.raw_stream, encoding="utf-8")""",
         """        (agents.state.dir / "log"
          / f"{stem}-review-stream.jsonl").write_text(
-            run.raw_stream(), encoding="utf-8")""",
+            call.raw_stream, encoding="utf-8")""",
         "test_review_failure",
     ),
     (
@@ -575,7 +575,7 @@ MUTATIONS = [
      "test_provider_failure"),
     ("отказ провайдера: строка ревью без метки failure",
      "swarm/reviewer.py",
-     """        failure = (agents.loop_mod.provider_failure(env, result.reason)
+     """        failure = (agents.loop_mod.provider_failure(env, call.run_reason)
                    or "invalid_verdict")""",
      """        failure = None""",
      "test_provider_failure"),

@@ -20,11 +20,11 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote  # noqa: E402
-import engines  # noqa: E402
 import modlock  # noqa: E402
 import parsing as parsing_mod  # noqa: E402
 import pathsafe  # noqa: E402
 import promptbuilder  # noqa: E402
+import reviewbackend  # noqa: E402
 import spending  # noqa: E402
 import triage as triage_mod  # noqa: E402
 from agents_types import AgentsLike  # noqa: E402
@@ -326,49 +326,22 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
                              usedforsecurity=False).hexdigest()[:12]
     task_sha = hashlib.sha1(task_part.encode(),
                             usedforsecurity=False).hexdigest()[:12]
-    tuning_flags = promptbuilder.tuning(agents, "review", confirming)
+    model, effort = promptbuilder.tuning_choice(agents, "review", confirming)
     if triage_route == "cheap" and triage_arm is not None:
         # Дешёвая рука заменяет жребий ЦЕЛИКОМ, а не подмешивается в пул:
         # бэнда — детерминированный маршрут, и рука в нём — свойство
         # маршрута, а не лотереи. Вердикт остаётся полным контрактом.
         model, effort = triage_arm
-        tuning_flags = ([*(["--model", str(model)] if model else []),
-                         *(["--effort", str(effort)] if effort else [])])
         agents.last_tuning = {"model": model, "effort": effort}
-    cmd_tail = [
-        "--output-format", "stream-json", "--verbose",
-        "--include-partial-messages",
-        "--json-schema", schema,
-        # Пакету — ещё `git show`/`git log`: дифф пакета склеен из
-        # нескольких коммитов, и разобрать вклад задачи ревьюер может
-        # только по её коммиту. Обычному ревью они не нужны, и его
-        # набор инструментов не меняется.
-        "--allowedTools", "Read,Grep,Glob,Bash(git diff:*)" + (
-            ",Bash(git show:*),Bash(git log:*)" if batch_diff is not None
-            else ""),
-        # Потолок вызова — политика денег, а не деталь argv ревьюера.
-        # Умолчание $1 жило здесь и срабатывало: «ревьюер обрублен по
-        # бюджету» — штатный диагноз петли. В режиме money_bin флага
-        # нет вовсе, явно заданный — действует (см. spending.py).
-        *spending.budget_flags(agents.config, "review_budget_usd"),
-        *tuning_flags]
-    drv = agents.driver.AgentDriver(
-        cwd=str(agents.state.root),
-        silence_timeout=agents.config.get("silence_timeout", 600),
-        wall_clock_cap=agents.config.get("wall_clock_cap", 1800))
     # Страж потолка прогона ДО диспетча: ревьюер — самый дорогой вызов
     # хода, и до стража он уходил даже с уже пробитым бюджетом.
     spending.guard(agents.config, agents.state, "review",
                    "review_budget_usd")
-    # Промпт ревьюера (правила + задача + дифф) — самый длинный в петле:
-    # в argv он не едет (ARG_MAX, NXT-006), у claude канал — stdin.
-    with engines.prompt_delivery(
-            "claude", rules_part + task_part + tail_part) as dlv:
-        cmd = ["claude", "-p", *dlv.tokens, *cmd_tail]
-        run = drv.start(cmd, parser=agents.driver.parse_claude,
-                        stdin_text=dlv.stdin)
-        result = run.collect(agents.driver.extract_result_envelope)
-    env: dict[str, Any] | None = result.report
+    call = reviewbackend.run(
+        agents, "claude", model, effort, (rules_part, task_part, tail_part),
+        schema, batch_diff is not None,
+        spending.call_cap(agents.config, "review_budget_usd"))
+    env = call.envelope
     # Фаза входит в имя: второй проход (после верификации) писал в тот
     # же файл и затирал первый вердикт — на пилоте так потерялся
     # валидный approve за $1.22, и разбираться было не по чему.
@@ -398,7 +371,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
     else:
         free_path(agents.state.dir / "log",
                   f"{stem}-review-stream", ".jsonl").write_text(
-            run.raw_stream(), encoding="utf-8")
+            call.raw_stream, encoding="utf-8")
     # Тот же containment для конверта: симлинк log/ увёл бы его наружу
     # вместе с потоком — писать безусловно значило бы закрыть один
     # вектор и оставить соседний на том же каталоге.
@@ -411,10 +384,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
     else:
         (agents.state.dir / env_rel).write_text(
             json.dumps(env, ensure_ascii=False) if env is not None
-            else run.raw_stream(), encoding="utf-8")
-    verdict: dict[str, Any] | None = None
-    cost: float | None = None
-    terminal: str | None = None
+            else call.raw_stream, encoding="utf-8")
     if env is not None:
         quota = agents.loop_mod.quota_error(env)
         if quota:
@@ -422,29 +392,29 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
                               quota_wait=True, provider_message=quota,
                               failure="quota")
             raise agents.loop_mod.QuotaExceededError(quota)
-        verdict = env.get("structured_output")
-        cost = env.get("total_cost_usd")
-        terminal = env.get("terminal_reason")
+    verdict: dict[str, Any] | None = call.verdict
+    cost = call.cost_usd
+    terminal = call.terminal_reason
     salvaged = False
     if not isinstance(verdict, dict):
-        verdict = salvage(agents, task, iteration, run.raw_stream())
+        verdict = salvage(agents, task, iteration, call.raw_stream)
         salvaged = verdict is not None
     valid = agents.loop_mod.validate_verdict(verdict)
     # AUD-003: вызов без вердикта различим в метрике — отказ провайдера не
     # штрафует руку в «мажорах на доллар», невалидный ответ модели штрафует.
     failure: str | None = None
     if not valid:
-        failure = (agents.loop_mod.provider_failure(env, result.reason)
+        failure = (agents.loop_mod.provider_failure(env, call.run_reason)
                    or "invalid_verdict")
     # usage — конверт Claude как есть: поле отсутствует на любом исходе
     # без успешного result-события, и это НЕ то же самое, что нулевые
     # токены — журнал читается как данные (§9.3), отсюда None, не 0.
-    usage: dict[str, Any] = (env or {}).get("usage") or {}
+    usage = call.usage
     # Выбор руки — часть замера, а не деталь запуска: жребий, не
     # попавший в журнал, делает прогон невоспроизводимым шумом.
     agents.state.metric(task=task["id"], iter=iteration, phase="review",
-                      attempt=attempt, dur_s=round(result.wall_s, 1),
-                      run_reason=result.reason,
+                      attempt=attempt, dur_s=round(call.wall_s, 1),
+                      run_reason=call.run_reason,
                       cost_usd=cost, verdict=(verdict or {}).get("verdict"),
                       findings=len((verdict or {}).get("findings") or []),
                       **_severity_counts(verdict),
@@ -488,8 +458,8 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         # прошёл схему» лечатся по-разному, и оператору отдаётся то,
         # что драйвер знает о прогоне (silence, wall_clock, crash,
         # no_report), а не общий ярлык.
-        agents.last_review_failure = (result.reason
-                                    if result.reason != "done" else "invalid")
+        agents.last_review_failure = (call.run_reason
+                                    if call.run_reason != "done" else "invalid")
         return None
     agents.last_review_failure = None
     # Второй вызов с результатами — ровно один раунд на итерацию
