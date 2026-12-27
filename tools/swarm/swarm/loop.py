@@ -55,6 +55,7 @@ from reviewcycle import (  # noqa: E402
     _implement_with_quota_wait as _rc_implement_with_quota_wait,
     _review_with_quota_wait as _rc_review_with_quota_wait,
     _reviewers_disagreed as _rc_reviewers_disagreed,
+    red_gate_streak,
 )
 from verdicts import (  # noqa: E402,F401
     ASK_USER,
@@ -523,9 +524,10 @@ class Loop:
         scope_failures: list[list[str]] | None = None,
         sig_failures: list[list[str]] | None = None,
         exec_failures: list[dict[str, Any]] | None = None,
+        gate_red: list[dict[str, Any]] | None = None,
     ) -> str:
         return _rc_diagnose(
-            outcome, history, scope_failures, sig_failures, exec_failures
+            outcome, history, scope_failures, sig_failures, exec_failures, gate_red
         )
 
     def _escalate_futile(
@@ -1379,6 +1381,7 @@ class Loop:
             scope_failures=scope_failures,
             sig_failures=sig_failures,
             exec_failures=exec_failures,
+            gate_red=red_gate_streak(self.state, tid),
         )
         qid = self.state.ask(
             tid,
