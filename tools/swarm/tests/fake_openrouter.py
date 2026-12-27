@@ -3,7 +3,8 @@
 Общий для тестов FAC-002, FAC-008 и FAC-010. Ответ в очереди — dict
 (тело с кодом 200) или кортеж (код, тело, заголовки[, пауза]): тело bytes
 уходит как есть, пауза — секунд перед каждым байтом. Пустая очередь —
-код 500, чтобы лишний запрос не прошёл незамеченным.
+код 500, чтобы лишний запрос не прошёл незамеченным. GET (/key) берёт из
+своей очереди `keys`; пути GET пишутся в `gets`.
 """
 import json
 import threading
@@ -33,6 +34,8 @@ class FakeOpenRouter:
         self.queue = list(queue)
         self.bodies = []
         self.headers = []
+        self.keys = []
+        self.gets = []
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -40,7 +43,15 @@ class FakeOpenRouter:
                 length = int(self.headers.get("Content-Length") or 0)
                 fake.bodies.append(json.loads(self.rfile.read(length)))
                 fake.headers.append(dict(self.headers))
-                item = fake.queue.pop(0) if fake.queue else (
+                self.answer(fake.queue)
+
+            def do_GET(self):
+                fake.gets.append(self.path)
+                fake.headers.append(dict(self.headers))
+                self.answer(fake.keys)
+
+            def answer(self, queue):
+                item = queue.pop(0) if queue else (
                     500, {"error": {"message": "очередь пуста"}}, {})
                 status, body, headers, *pause = (
                     item if isinstance(item, tuple) else (200, item, {}))

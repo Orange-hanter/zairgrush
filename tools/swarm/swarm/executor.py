@@ -317,6 +317,13 @@ def opencode_call(
     if kind != "opencode":
         yield {}, {}
         return
+    # Движок бывает выбран самой задачей (executor_model = "opencode:…"),
+    # мимо предстартовой проверки конфига.
+    missing = spending.openrouter_preflight(
+        {**agents.config, "executor_engine": kind, "review_engine": "claude"})
+    if missing:
+        msg = f"opencode без потолков не запускается: {', '.join(missing)}"
+        raise engines.EngineError(msg)
     with tempfile.TemporaryDirectory(prefix="swarm-opencode-",
                                      ignore_cleanup_errors=True) as xdg:
         env = engines.opencode_env(agents.config, model, xdg)
@@ -375,19 +382,25 @@ def _raise_provider_error(
     error: dict[str, Any],
     facts: dict[str, Any],
 ) -> None:
-    """401/402/403 и 404 «нет endpoint» — стоп прогона, 429/5xx/таймаут —
-    ожидание. Цена уже сделанных шагов пишется в ту же строку: исключение
-    обходит метрику."""
+    """402 — тот же исход, что потолок прогона; 401/403 и 404 «нет
+    endpoint» — стоп прогона; 429/5xx/таймаут — ожидание. Цена уже
+    сделанных шагов пишется в ту же строку: исключение обходит метрику."""
     status = error["statusCode"]
     message = str(error["message"])[:500]
     # 404 «No endpoints found»: order или политика данных не оставили
     # провайдера — это конфиг, повтор раунда ответит тем же.
     no_endpoint = status == 404 and "no endpoints found" in message.lower()
-    if status in (401, 402, 403) or no_endpoint:
+    if status == 402:
+        agents.state.metric(task=task["id"], iter=iteration, phase="implement",
+                            engine="opencode", reason="credit_exhausted",
+                            provider_message=message, **facts)
+        # Статус и stash — дело петли (_budget_stop).
+        raise spending.CreditExhaustedError(
+            agents.state.total_spend(),
+            spending.run_budget(agents.config) or 0.0, "executor")
+    if status in (401, 403) or no_endpoint:
         if no_endpoint:
             message = f"OpenRouter не нашёл endpoint под конфиг: {message}"
-        elif status == 402:
-            message = f"кредит OpenRouter исчерпан ({message})"
         else:
             message = f"OpenRouter отклонил ключ ({status}): {message}"
         agents.state.metric(task=task["id"], iter=iteration, phase="implement",

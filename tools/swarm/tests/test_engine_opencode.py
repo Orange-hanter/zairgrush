@@ -56,6 +56,7 @@ def permitted(rules, command):
 
 def config(**extra):
     cfg = {"executor_engine": "opencode", "executor_model": SLUG,
+           "total_budget_usd": 100, "executor_budget_usd": 10,
            "openrouter": {"code": "allow",
                           "models": {SLUG: {"order": ["x"], "price": PRICE}}}}
     cfg.update(extra)
@@ -188,6 +189,14 @@ class FakeBinary(RepoCase):
                           (root / "package-lock.json").read_text())
             self.assertEqual(start["env"]["OPENCODE_TEST_HOME"],
                              start["env"]["XDG_CONFIG_HOME"])
+
+    def test_engine_chosen_past_the_preflight_needs_caps(self):
+        self.binary()
+        for key in ("total_budget_usd", "executor_budget_usd"):
+            with self.subTest(key=key), \
+                    self.assertRaisesRegex(engines.EngineError, key):
+                self.implement(**{key: None})
+        self.assertFalse((self.bin / "runs").exists())
 
     def implement(self, **extra):
         agents = ag.Agents(self.state, config(**extra))
@@ -323,7 +332,7 @@ class TestOutcome(FakeBinary):
 
     def test_402_names_the_empty_balance(self):
         self.binary(fixture("error-401.jsonl").replace("401", "402"))
-        with self.assertRaisesRegex(lp.ExecutorUnavailableError,
+        with self.assertRaisesRegex(executor.spending.CreditExhaustedError,
                                     "кредит OpenRouter исчерпан"):
             self.implement()
 

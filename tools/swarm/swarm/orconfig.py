@@ -69,7 +69,7 @@ def _price(value: Any) -> bool:
                     and math.isfinite(x) and x >= 0 for x in value))
 
 
-def _safe_url(value: Any) -> bool:
+def safe_url(value: Any) -> bool:
     """Ключ едет в заголовке: открытым текстом — только на свою машину."""
     if not isinstance(value, str):
         return False
@@ -105,7 +105,7 @@ def _model_problems(slug: str, record: Any) -> list[str]:
     return out
 
 
-def _role_models(config: dict[str, Any], role: str) -> list[Any]:
+def role_models(config: dict[str, Any], role: str) -> list[Any]:
     """Все модели, которые роль может получить (порядок — как у жребия)."""
     confirm = role == "confirm"
     arms = config.get(f"{'review' if confirm else role}_arm_pool")
@@ -149,7 +149,7 @@ def validate(config: dict[str, Any]) -> list[str]:
     if not (isinstance(env_name, str)
             and re.fullmatch(r"[A-Z_][A-Z0-9_]*", env_name)):
         out.append("[openrouter]: key_env — имя переменной окружения")
-    if not _safe_url(table.get("base_url", DEFAULT_BASE_URL)):
+    if not safe_url(table.get("base_url", DEFAULT_BASE_URL)):
         out.append("[openrouter]: base_url — https:// (http — только localhost)")
     models = table.get("models", {})
     if not isinstance(models, dict):
@@ -165,7 +165,7 @@ def validate(config: dict[str, Any]) -> list[str]:
             continue
         if engine != "openrouter":
             continue
-        for slug in _role_models(config, role):
+        for slug in role_models(config, role):
             if not isinstance(slug, str) or not slug:
                 out.append(f"{role}: для openrouter не задана модель")
             elif slug not in models:
@@ -196,7 +196,7 @@ def pass_env(config: dict[str, Any]) -> list[str]:
 def base_url(config: dict[str, Any]) -> str:
     """Адрес, на который уходят ключ и код; небезопасный — отказ."""
     url = _table(config).get("base_url", DEFAULT_BASE_URL)
-    if not _safe_url(url):
+    if not safe_url(url):
         msg = "[openrouter]: base_url — https:// (http — только localhost)"
         raise engines.EngineError(msg)
     return str(url).rstrip("/")

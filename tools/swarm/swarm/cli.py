@@ -19,7 +19,7 @@
     swarm board [--open]                доска прогона одной страницей (HTML)
     swarm map [--budget N]              карта символов репозитория
     swarm impact <symbol>               кто вызывает символ
-    swarm doctor                        проверка окружения
+    swarm doctor [--live]               проверка окружения
     swarm completion zsh [--install]    автодополнение: id задач, прогоны, стенды
 
 Проверка окружения (`doctor`) вынесена в отдельную команду сознательно:
@@ -578,6 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("doctor", help="проверка окружения")
+    p.add_argument("--live", action="store_true",
+                   help="по одному платному запросу на модель OpenRouter")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser(

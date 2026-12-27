@@ -129,6 +129,61 @@ def _openrouter_check(cfg: dict[str, Any]) -> tuple[bool | None, str, str]:
     return (code and has_key) if used else None, "openrouter", note
 
 
+def _doctor_live(
+    checks: list[tuple[bool | None, str, str]], cfg: dict[str, Any],
+    engine: str, model: str,
+) -> None:
+    """`--live`: по одному платному (доли цента) запросу на модель роли."""
+    orclient = cli.load_mod("orclient")
+    orconfig = cli.load_mod("orconfig")
+    print("\n=== модели OpenRouter ===")
+
+    def report(ok: bool, name: str, note: str) -> None:
+        checks.append((ok, name, note))
+        print(f"[{'  ok ' if ok else 'ПРОБЛ'}] {name} {note}")
+
+    executors = [model] if engine == "opencode" and model else []
+    verifiers: list[str] = []
+    try:
+        for role in orconfig.ROLES:
+            if orconfig.engine_for(
+                    cfg, role, confirming=role == "confirm") == "openrouter":
+                verifiers += [m for m in orconfig.role_models(cfg, role)
+                              if isinstance(m, str) and m]
+    except (TypeError, ValueError) as e:
+        report(False, "openrouter", str(e))
+    models = list(dict.fromkeys(executors + verifiers))
+    if not models:
+        print("[ опц ] ролей на OpenRouter нет — запросов не было")
+    for slug in models:
+        try:
+            url = orconfig.base_url(cfg)
+            provider = orconfig.provider_object(cfg, slug)
+            key = orconfig.api_key(cfg)
+            reply = orclient.chat(url, key, {
+                "model": slug, "provider": provider, "max_tokens": 1,
+                "messages": [{"role": "user", "content": "ping"}],
+                "usage": {"include": True}}, 60)
+        except (orclient.OrError, ValueError) as e:
+            why = str(e)
+            if ("data policy" in why.lower()
+                    or "zero data retention" in why.lower()):
+                why = ("data_collection/zdr исключают закреплённого "
+                       f"провайдера {', '.join(provider['order'])}")
+            report(False, slug, why)
+            continue
+        usage = reply.get("usage")
+        cost = usage.get("cost") if isinstance(usage, dict) else None
+        host = orclient.strip_key(reply.get("provider"), key)
+        report(True, slug, f"провайдер {str(host)[:80]}, usage.cost "
+                           f"{cost if isinstance(cost, int | float) else '—'}")
+    families = {m.split("/")[0] for m in executors}
+    for slug in dict.fromkeys(verifiers):
+        if slug.split("/")[0] in families:
+            report(False, slug, "верификатор того же семейства, что и "
+                                "исполнитель")
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Половина дефектов программы была в окружении, а не в петле.
 
@@ -474,6 +529,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ValueError as e:
         checks.append((False, "деньги", str(e)))
         print(f"[ПРОБЛ] деньги: {e}")
+    if getattr(args, "live", False):
+        _doctor_live(checks, cfg, engine, model)
     return 0 if all(c[0] is not False for c in checks) else 1
 
 
