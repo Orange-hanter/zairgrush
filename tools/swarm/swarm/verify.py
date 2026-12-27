@@ -161,13 +161,21 @@ def sanitize_output(text: str | None) -> str:
 
 
 def run_requests(requests: list[dict[str, Any]] | None, cwd: str,
-                 max_requests: int = MAX_REQUESTS) -> list[dict[str, Any]]:
+                 max_requests: int = MAX_REQUESTS,
+                 refuse: Callable[[dict[str, Any]], str | None] | None = None,
+                 ) -> list[dict[str, Any]]:
     """Исполнить разрешённые запросы. Возвращает список результатов —
-    отклонённые тоже попадают в вывод, чтобы ревьюер понял, почему пусто."""
+    отклонённые тоже попадают в вывод, чтобы ревьюер понял, почему пусто.
+    `refuse` — запрет сверх общего перечня: причина отказа или None."""
     results: list[dict[str, Any]] = []
     for req in (requests or [])[:max_requests]:
         entry = {"kind": req.get("kind"), "arg": req.get("arg"),
                  "why": (req.get("why") or "")[:200]}
+        why_not = refuse(req) if refuse else None
+        if why_not:
+            entry.update(status="rejected", output=why_not)
+            results.append(entry)
+            continue
         try:
             argv = build(req)
         except RejectedError as e:

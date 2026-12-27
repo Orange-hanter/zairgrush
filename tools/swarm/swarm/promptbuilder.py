@@ -503,6 +503,18 @@ def tuning(agents: AgentsLike, prefix: str, confirming: bool = False) -> list[st
     старше одиночных пулов: усилие, привязанное к модели, — часть
     руки, а не независимый фактор.
     """
+    model, effort = tuning_choice(agents, prefix, confirming)
+    flags = []
+    if model:
+        flags += ["--model", str(model)]
+    if effort:
+        flags += ["--effort", str(effort)]
+    return flags
+
+
+def tuning_choice(agents: AgentsLike, prefix: str,
+                  confirming: bool = False) -> tuple[Any, Any]:
+    """Выбор руки без флагов CLI: (модель, усилие), жребий — тот же."""
     arm = draw_arm(agents, prefix, confirming)
     if arm is None:
         model = draw(agents, f"{prefix}_model", confirming)
@@ -510,12 +522,7 @@ def tuning(agents: AgentsLike, prefix: str, confirming: bool = False) -> list[st
     else:
         model, effort = arm
     agents.last_tuning = {"model": model, "effort": effort}
-    flags = []
-    if model:
-        flags += ["--model", str(model)]
-    if effort:
-        flags += ["--effort", str(effort)]
-    return flags
+    return model, effort
 
 
 def draw_arm(agents: AgentsLike, prefix: str, confirming: bool

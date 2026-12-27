@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent / "swarm"
 spec = importlib.util.spec_from_file_location("cli", ROOT_DIR / "cli.py")
@@ -599,6 +600,18 @@ class TestDoctor(CliCase):
         _code, out = run_cli("--root", str(self.root), "doctor")
         self.assertIn("executor_engine", out)
         self.assertIn("не движок", out)
+
+    def test_openrouter_line_never_prints_the_key(self):
+        (self.root / "swarm.toml").write_text(
+            'review_engine = "openrouter"\nreview_model = "v/m"\n'
+            '[openrouter]\ncode = "allow"\n'
+            '[openrouter.models."v/m"]\norder = ["h"]\nprice = [1, 2, 3]\n'
+        )
+        key = "testkey-0123456789abcdef"
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": key}):
+            _code, out = run_cli("--root", str(self.root), "doctor")
+        self.assertIn("код разрешён, моделей в таблице 1, ключ задан", out)
+        self.assertNotIn(key, out)
 
     def test_reports_environment(self):
         _code, out = run_cli("--root", str(self.root), "doctor")

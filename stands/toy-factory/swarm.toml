@@ -16,7 +16,6 @@ opencode_steps = 20
 review_engine = "openrouter"
 review_model = "mistralai/mistral-5-flash"
 confirm_model = "moonshotai/kimi-k3.1-pro"
-review_fallback_model = "z-ai/glm-5.3-flash"
 
 [openrouter]
 code = "allow"               # здесь игрушечный код; на приватном решает владелец
