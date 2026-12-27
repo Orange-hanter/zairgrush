@@ -195,6 +195,24 @@ class TestKey(Stand):
         self.assertEqual(self.fake.gets, ["/v1/key"])
         self.assertEqual(self.task_status(), "pending")
 
+    def run_with_claude_review(self, remaining):
+        self.fake.keys = [key_reply(remaining=remaining)]
+        self.stand(review_engine="claude", review_model="opus")
+        self.opencode(("error-401.jsonl", "401", "402"))
+        return self.swarm("run")
+
+    def test_claude_review_does_not_need_the_key(self):
+        """Бюджет прогона включает ревью Claude, ключ его не оплачивает."""
+        code, out = self.run_with_claude_review(2.0)
+        self.assertEqual(code, 12, out)
+        self.assertIn("ключ может кончиться раньше", out)
+
+    def test_key_must_cover_one_executor_call(self):
+        code, out = self.run_with_claude_review(0.5)
+        self.assertEqual(code, 2, out)
+        self.assertIn("$0.5 меньше потолка одного вызова $1.0", out)
+        self.assertEqual(self.task_status(), "pending")
+
     def test_unlimited_key_warns_and_starts(self):
         self.fake.keys = [key_reply(limit=None, remaining=None)]
         code, out = self.run_402()

@@ -38,7 +38,7 @@ if _HERE not in sys.path:
 # всё равно не нужны; см. verdicts.quota_exception.
 import loop  # noqa: E402 — каталог добавлен строкой выше
 import obs  # noqa: E402 — каталог добавлен строкой выше
-import pyindex  # noqa: E402 — каталог добавлен строкой выше
+import taskspec  # noqa: E402 — каталог добавлен строкой выше
 
 PLAN = pathlib.Path(__file__).resolve().parent
 SCHEMA = (PLAN.parent / "schemas" / "plan-diff.schema.json").read_text()
@@ -83,28 +83,12 @@ def metric(root: str | pathlib.Path | None = None, **row: Any) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def repo_map(stand: str | pathlib.Path) -> tuple[str, str]:
-    """Карта репозитория для планировщика: модули, тесты, размер сьюта."""
+def repo_map(stand: str | pathlib.Path,
+             gate_command: Any = None) -> tuple[str, str]:
+    """Карта репозитория для планировщика: файлы и состояние тестов."""
     stand = pathlib.Path(stand)
-    # Общий набор исключений (pyindex.EXCLUDED_DIRS): без него список файлов
-    # стенда уносил в промпт весь .venv — тысячи строк site-packages.
-    files = sorted(p.relative_to(stand).as_posix()
-                   for p in stand.rglob("*.py")
-                   if not pyindex.excluded(p, stand))
-    # Красный сьют — не ошибка вызова, а факт о стенде, который
-    # планировщику как раз и нужно знать: он идёт в промпт.
-    try:
-        r = subprocess.run(["python3", "-m", "unittest", "discover",
-                            "-s", "tests", "-t", "."],
-                           capture_output=True, text=True, cwd=stand,
-                           timeout=SUITE_TIMEOUT, check=False)
-    except subprocess.TimeoutExpired:
-        # Зависший сьют не имеет права вешать `swarm plan`/`go`: в промпт
-        # идёт честное «неизвестно» вместо вечного молчаливого ожидания.
-        return "\n".join(files), (f"неизвестно — прогон тестов не уложился "
-                                  f"в {SUITE_TIMEOUT}с и был остановлен")
-    tail = (r.stdout + r.stderr).strip().splitlines()[-2:]
-    return "\n".join(files), " ".join(tail)
+    return (taskspec.listing(taskspec.files(stand)),
+            taskspec.suite(stand, gate_command, SUITE_TIMEOUT))
 
 
 # Одно правило на оба промпта: replan сужает приёмку так же легко, как plan.
@@ -194,6 +178,7 @@ def plan_prompt(goal: str, tasks: list[dict[str, Any]], files: str,
   несут тесты по определению, и acceptance без ссылки на тест непроверяем
   механически.
 {SOURCE_RULE}
+{taskspec.SPEC_RULE}
 
 В поле analysis сначала рассуждай, потом формируй ops.
 """
@@ -248,6 +233,7 @@ feature-tests и задачи-заливки называет доказываю
 (`module::test_name`) либо прямо объясняет, почему он не тестируем.
 
 {SOURCE_RULE}
+{taskspec.SPEC_RULE}
 
 В поле analysis объясни, кто прав в споре и почему план оказался устаревшим.
 """
@@ -392,7 +378,7 @@ def plan_with_retry(prompt: str, mode: str, tasks: list[dict[str, Any]],
         ui(f"план не получен ({reason or 'нет ответа'}), повторная попытка")
         retry_prompt = prompt
     else:
-        errs = validate_plan_diff(diff, tasks)
+        errs = plan_errors(diff, tasks, root)
         if not errs:
             return diff, [], None
         ui("план-дифф невалиден, повторная попытка:")
@@ -405,7 +391,7 @@ def plan_with_retry(prompt: str, mode: str, tasks: list[dict[str, Any]],
         effort=effort, timeout=timeout)
     if reason in TERMINAL_REASONS:
         return None, [PLAN_DIAGNOSIS[reason]], reason
-    errs = validate_plan_diff(diff, tasks) if diff else [
+    errs = plan_errors(diff, tasks, root) if diff else [
         PLAN_DIAGNOSIS.get(reason or "", "план-дифф не получен")]
     return (diff, [], None) if not errs else (None, errs, reason)
 
@@ -976,6 +962,24 @@ def validate_plan_diff(diff: dict[str, Any] | None,
             errs.append(f"цикл в deps около {tid}")
             break
     return errs
+
+
+def plan_errors(diff: Any, tasks: list[dict[str, Any]],
+                root: str | pathlib.Path | None) -> list[str]:
+    """Очередь и ссылки на код: второе — только когда дерево известно."""
+    errs = validate_plan_diff(diff, tasks)
+    if root is not None:
+        errs += taskspec.ref_errors(diff, tasks, pathlib.Path(root))
+    return errs
+
+
+def load_plan(path: str | pathlib.Path, tasks: list[dict[str, Any]],
+              root: str | pathlib.Path) -> tuple[dict[str, Any], list[str]]:
+    """План, написанный вне `swarm plan`, — под теми же проверками."""
+    diff = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    # Проверки очереди рассчитаны на форму, которую держит схема.
+    return diff, (taskspec.shape_errors(diff)
+                  or plan_errors(diff, tasks, root))
 
 
 def apply_plan_diff(diff: dict[str, Any],
