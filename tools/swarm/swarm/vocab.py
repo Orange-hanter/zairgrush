@@ -55,6 +55,8 @@ KIND_RU = {
     "plan_applied": "план применён", "plan_failed": "планирование не удалось",
     "paths_extended": "границы расширены", "retry": "возврат в очередь",
     "stash_failed": "работа не спрятана",
+    "stash_resumed": "работа из стэша применена",
+    "stash_resume_failed": "стэш не применён",
     "restore_failed": "восстановление не удалось",
     "commit_message": "сообщение коммита",
     "preflight_forced": "запуск на грязном дереве",
@@ -138,6 +140,7 @@ REASON_RU = {
     "escalate_nonconvergent": "работа не сходится",
     "restore_failed": "откат к лучшему раунду не состоялся",
     "crash": "авария прогона",
+    "stash_conflict": "стэш с прошлой работой не применился",
 }
 # Исход раунда — что петля решила делать дальше.
 OUTCOME_RU = {
@@ -571,6 +574,12 @@ NARRATORS: dict[str, Narrator] = {
     "commit_message": lambda r: (
         f"сообщение коммита сочинил {r.get('source')}", {"source"}),
     "stash_failed": _stash_failed,
+    "stash_resumed": lambda r: (
+        (f"работа из стэша {_s(r.get('sha'))[:12]} применена: "
+         f"{', '.join(map(str, _seq(r.get('files')) or ['?']))}"),
+        {"sha", "files"}),
+    "stash_resume_failed": lambda r: (
+        f"стэш не применён: {_s(r.get('stderr'))}", {"stderr"}),
     "restore_failed": lambda r: (
         f"откат к лучшему раунду не состоялся: {_s(r.get('stderr'))}",
         {"stderr"}),

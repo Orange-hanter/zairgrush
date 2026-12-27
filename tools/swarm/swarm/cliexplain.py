@@ -299,7 +299,8 @@ def _explain(task: dict[str, Any], root: str) -> None:
 
     if task.get("stash"):
         print(f"\nработа сохранена: {task['stash']} "
-              f"(видна в `git stash list`; петля сама её не применяет)")
+              f"(видна в `git stash list`; петля сама её не применяет, "
+              f"продолжить из неё — флаг --from-stash у retry и answer)")
     if task.get("commit"):
         print(f"\nвошло в код: {task['commit']} — `git show {task['commit']}`")
     if task.get("_streams"):
@@ -339,6 +340,9 @@ def _next_steps(task: dict[str, Any], root: str) -> list[tuple[str, str]]:
     if task.get("status") == "blocked":
         steps.append((f'{pre} retry {task["id"]} --note "…"',
                       "вернуть в очередь с указанием, что сделать иначе"))
+        if task.get("stash"):
+            steps.append((f"{pre} retry {task['id']} --from-stash",
+                          "продолжить сохранённую работу, а не писать заново"))
         if task.get("reason") in ("escalate_max", "max_iterations"):
             steps.append((f'{pre} plan --goal "…"', WHY_SPLIT))
     if task.get("status") == "done" and task.get("commit"):
@@ -385,6 +389,15 @@ def cmd_why(args: argparse.Namespace) -> int:
 
 
 
+def no_stash(task: dict[str, Any]) -> str:
+    """Отказ `--from-stash`: очередь при нём не меняется."""
+    label = task.get("stash")
+    if not label:
+        return f"у задачи {task['id']} нет сохранённого стэша"
+    return f"стэш {label} не найден в `git stash list`"
+
+
+
 def cmd_retry(args: argparse.Namespace) -> int:
     """Вернуть заблокированную задачу в очередь.
 
@@ -394,6 +407,7 @@ def cmd_retry(args: argparse.Namespace) -> int:
     границами.
     """
     st = cli.state_mod.SwarmState(args.root)
+    sha = None
     # Составное load→modify→save — под коротким замком записи: retry
     # зовут и во время прогона, и гонка с set_status бегущей петли
     # молча теряла одну из записей (lost update).
@@ -411,6 +425,15 @@ def cmd_retry(args: argparse.Namespace) -> int:
             print(f"задача {args.task} в статусе {task['status']}, "
                   f"возвращать нечего", file=sys.stderr)
             return 2
+        # Без флага — с чистого дерева, даже если прошлый resume не дошёл
+        # до применения (красный baseline).
+        task.pop("resume_stash", None)
+        if getattr(args, "from_stash", False):
+            sha = st.find_stash(task.get("stash"))
+            if sha is None:
+                print(no_stash(task), file=sys.stderr)
+                return 2
+            task["resume_stash"] = sha
         task["status"] = "pending"
         task.pop("reason", None)
         if args.note:
@@ -423,8 +446,10 @@ def cmd_retry(args: argparse.Namespace) -> int:
                 task["paths"].append(extra)
         st.save_tasks(data)
     st.log("retry", task=args.task, note=args.note,
-           added_paths=args.add_path or [])
+           added_paths=args.add_path or [], resume_stash=sha)
     print(f"задача {args.task} возвращена в очередь")
+    if sha:
+        print(f"работа из стэша {sha[:12]} будет применена следующим запуском")
     if args.add_path:
         print(f"границы расширены: {', '.join(args.add_path)}")
     return 0

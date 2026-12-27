@@ -12,7 +12,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import cli  # noqa: E402
-from cliexplain import _prefix  # noqa: E402
+from cliexplain import _prefix, no_stash  # noqa: E402
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:
@@ -58,6 +58,9 @@ def cmd_inbox(args: argparse.Namespace) -> int:
             print(f"     механических находок (чинятся сами): {q['mechanical_left']}")
         if q.get("stash"):
             print(f"     работа сохранена: {q['stash']}")
+            if q["status"] == "open" and not q.get("stale"):
+                print(f"     продолжить из неё: swarm answer {q['qid']} "
+                      f'"…" --from-stash')
         if q["status"] == "answered":
             print(f"     ответ: {q['answer'][:150]}")
         print()
@@ -126,8 +129,20 @@ def cmd_answer(args: argparse.Namespace) -> int:
                   f'{args.qid} "..." --force')
             return 2
 
+    sha = None
+    if getattr(args, "from_stash", False) and args.qid in questions:
+        if not task or task.get("status") == "done":
+            print("продолжать из стэша нечего: вопрос не возвращает задачу "
+                  "в очередь", file=sys.stderr)
+            return 2
+        sha = st.find_stash(task.get("stash"))
+        if sha is None:
+            print(no_stash(task), file=sys.stderr)
+            return 2
+
     try:
-        task_id = st.answer(args.qid, args.text, add_paths=args.add_path)
+        task_id = st.answer(args.qid, args.text, add_paths=args.add_path,
+                            resume_stash=sha)
     except cli.state_mod.StateError as e:
         print(f"{e}", file=sys.stderr)
         return 2
@@ -153,6 +168,8 @@ def cmd_answer(args: argparse.Namespace) -> int:
     print(f"вопрос {args.qid} закрыт, задача {task_id} возвращена в очередь")
     if args.add_path:
         print(f"границы задачи расширены: {', '.join(args.add_path)}")
+    if sha:
+        print(f"работа из стэша {sha[:12]} будет применена")
     print("решение уйдёт исполнителю следующим запуском `swarm run`")
     return 0
 
