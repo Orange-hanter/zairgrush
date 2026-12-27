@@ -745,6 +745,11 @@ MUTATIONS = [
      "    raw_diff = agents.work_diff() if batch_diff is None else batch_diff",
      "    raw_diff = agents.work_diff()",
      "test_review_failure"),
+    ("план: dropped_acceptance принимается без причины",
+     "swarm/planner.py",
+     "        if not isinstance(reason, str) or len(reason.strip()) < 10:",
+     "        if False:",
+     "test_planner_acceptance"),
 ]
 
 
