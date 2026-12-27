@@ -188,6 +188,11 @@ def provider_failure(envelope: Any, run_reason: str | None) -> str | None:
     return None
 
 
+def item_id(value: Any) -> str:
+    """id из ответа модели: `[a2] ` — тот же пункт, что `A2`."""
+    return str(value).strip().strip("[]").strip().upper()
+
+
 def validate_verdict(v: Any, acceptance_ids: list[str] | None = None) -> bool:
     """Форма И смысл (§4.2): схема не ловит заглушку вроде analysis='test'.
 
@@ -236,7 +241,7 @@ def verdict_problem(v: Any,
     if acceptance_ids:
         marks = v.get("acceptance")
         # str(): вердикт из salvage схему не проходил, id может быть чем угодно.
-        got = {str(m.get("id"))
+        got = {item_id(m.get("id"))
                for m in (marks if isinstance(marks, list) else [])
                if isinstance(m, dict)
                and m.get("met") in ("yes", "no", "unverifiable")}

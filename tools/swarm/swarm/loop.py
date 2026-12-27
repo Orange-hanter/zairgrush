@@ -1096,6 +1096,11 @@ class Loop:
                 why_now = batchreview.immediate_reason(
                     self.config, task, self.state.work_diff()
                 )
+                if why_now is None and closecheck.declared_unmet(
+                        self.config, task, report):
+                    # В пакете отметки не сверяются: заявленное невыполнение
+                    # закрылось бы молча.
+                    why_now = "acceptance_declared"
                 if why_now is None:
                     return self._defer_review(task, iteration, report)
                 if why_now not in ("no_milestone", "mode"):

@@ -162,10 +162,8 @@ def cmd_task(args: argparse.Namespace) -> int:
                         "status": "pending",
                         "deps": list(src.get("deps") or []),
                         "paths": args.path or list(src.get("paths") or []),
-                        # Закрытый источник несёт пункты словарями.
-                        "acceptance": (args.acceptance or [
-                            a["text"] if isinstance(a, dict) else a
-                            for a in src.get("acceptance") or []])})
+                        "acceptance": (args.acceptance
+                                       or list(src.get("acceptance") or []))})
             if src.get("source_ref"):
                 new[-1]["source_ref"] = src["source_ref"]
             # Пункт, возвращённый через --acceptance, больше не отброшен.

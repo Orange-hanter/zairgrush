@@ -64,6 +64,7 @@ KIND_RU = {
     "deviations_declared": "исполнитель заявил отступления",
     "acceptance_unmet": "пункты приёмки не выполнены",
     "acceptance_evidence_missing": "доказательство пункта не найдено",
+    "acceptance_undeclared": "исполнитель не отчитался по пунктам",
     "executor_unavailable": "исполнитель недоступен",
     "state_written": "состояние записано",
     "pre_existing_dirt": "чужая грязь в дереве",
@@ -439,6 +440,11 @@ def _acceptance_unmet(r: dict[str, Any]) -> tuple[str, set[str]]:
     return text, {"round", "items"}
 
 
+def _acceptance_undeclared(r: dict[str, Any]) -> tuple[str, set[str]]:
+    return (f"исполнитель не отчитался по пунктам в раунде {r.get('round')}: "
+            + ", ".join(map(str, _seq(r.get("items")))), {"round", "items"})
+
+
 def _acceptance_evidence_missing(r: dict[str, Any]) -> tuple[str, set[str]]:
     text = (f"пункт {r.get('item')} (раунд {r.get('round')}): доказательство "
             f"не найдено, отметка понижена до unverifiable: "
@@ -525,6 +531,7 @@ NARRATORS: dict[str, Narrator] = {
     "deviations_declared": _deviations_declared,
     "acceptance_unmet": _acceptance_unmet,
     "acceptance_evidence_missing": _acceptance_evidence_missing,
+    "acceptance_undeclared": _acceptance_undeclared,
     "executor_unavailable": _executor_unavailable,
     "state_written": lambda r: (
         f"состояние записано (отпечаток {r.get('sha')})", {"sha"}),

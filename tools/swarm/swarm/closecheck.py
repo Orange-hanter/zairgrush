@@ -16,6 +16,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import pathsafe  # noqa: E402 — каталог добавлен строкой выше
+from verdicts import item_id  # noqa: E402
 
 # Порядок — от строгой отметки к мягкой: при повторе id побеждает строгая.
 MET = ("no", "unverifiable", "yes")
@@ -60,9 +61,32 @@ def enabled(config: dict[str, Any]) -> bool:
 
 
 def items(task: dict[str, Any]) -> list[tuple[str, str]]:
-    """Пункты с id. Словарь — пункт уже закрытой задачи (`done_fields`)."""
-    return [(f"A{n}", str(a.get("text", "") if isinstance(a, dict) else a))
+    """Пункты приёмки с id."""
+    return [(f"A{n}", str(a))
             for n, a in enumerate(task.get("acceptance") or [], 1)]
+
+
+def undeclared(config: dict[str, Any], task: dict[str, Any],
+               report: Any) -> list[str]:
+    """id пунктов, о которых исполнитель годной отметки не дал."""
+    if not enabled(config):
+        return []
+    raw = report.get("acceptance") if isinstance(report, dict) else None
+    named = {item_id(d.get("id")) for d in (raw if isinstance(raw, list) else [])
+             if isinstance(d, dict)
+             and d.get("status") in ("met", "not_met", "partial")}
+    return [key for key, _ in items(task) if key not in named]
+
+
+def declared_unmet(config: dict[str, Any], task: dict[str, Any],
+                   report: Any) -> list[str]:
+    """id пунктов, о невыполнении которых заявил сам исполнитель."""
+    if not enabled(config):
+        return []
+    raw = report.get("acceptance") if isinstance(report, dict) else None
+    named = {item_id(d.get("id")) for d in (raw if isinstance(raw, list) else [])
+             if isinstance(d, dict) and d.get("status") in ("not_met", "partial")}
+    return [key for key, _ in items(task) if key in named]
 
 
 def extend_schema(text: str, kind: str) -> str:
@@ -110,20 +134,25 @@ def _marks(verdict: dict[str, Any]) -> dict[str, dict[str, Any]]:
     for m in raw if isinstance(raw, list) else []:
         if not isinstance(m, dict) or m.get("met") not in MET:
             continue
-        key = str(m.get("id"))
+        key = item_id(m.get("id"))
         if key not in found or MET.index(m["met"]) < MET.index(found[key]["met"]):
             found[key] = m
     return found
 
 
-def _evidence(root: pathlib.Path, evidence: Any) -> tuple[bool, str]:
+def _evidence(state: Any, evidence: Any) -> tuple[bool, str]:
     """(есть ли на что сослаться, путь файла для находки)."""
     words = str(evidence or "").split()
     if not words:
         return False, ""
     token = words[0].strip("`'\",;()")
+    root = pathlib.Path(state.root)
     if _TEST_NAME.fullmatch(token):
-        return True, ""
+        # Имя обязано быть в репозитории: выдуманный тест — не доказательство.
+        name = token.partition("[")[0].rpartition(".")[2]
+        return state.git("grep", "-q", "--untracked", "-wF",
+                         "-e", name, "--", ".",
+                         ":(exclude).swarm").returncode == 0, ""
     rel = _LOCATION.sub("", token)
     try:
         # Строка пришла от модели: за корень репозитория не выходим.
@@ -143,16 +172,21 @@ def on_verdict(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
         return verdict
     texts = dict(items(task))
     marks = {k: v for k, v in _marks(verdict).items() if k in texts}
-    root = pathlib.Path(loop.state.root)
     files: dict[str, str] = {}
     for key, mark in marks.items():
-        ok, files[key] = _evidence(root, mark.get("evidence"))
+        ok, files[key] = _evidence(loop.state, mark.get("evidence"))
         if mark["met"] == "yes" and not ok:
             marks[key] = dict(mark, met="unverifiable")
             loop.state.log("acceptance_evidence_missing", task=task["id"],
                            round=iteration, item=key,
                            evidence=str(mark.get("evidence") or "")[:200])
 
+    silent = undeclared(loop.config, task, report)
+    if silent:
+        # Не стоп: отметка ревьюера независима и обязательна. Но молчание
+        # исполнителя — не «выполнено», и в журнале это видно.
+        loop.state.log("acceptance_undeclared", task=task["id"],
+                       round=iteration, items=silent)
     added: list[dict[str, Any]] = []
     if verdict.get("verdict") == "approve":
         unmet = [k for k in texts if marks.get(k, {}).get("met") == "no"]
@@ -163,20 +197,15 @@ def on_verdict(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
                   "file": files.get(k, ""), "confidence": 1.0,
                   "issue": f"пункт приёмки {k} не выполнен: {texts[k]}"}
                  for k in unmet]
-        declared = report.get("acceptance") if isinstance(report, dict) else None
-        for d in declared if isinstance(declared, list) else []:
-            if (isinstance(d, dict) and str(d.get("id")) in texts
-                    and d.get("status") in ("not_met", "partial")):
-                key = str(d["id"])
-                # intent: невыполнение, заявленное самим исполнителем, решает
-                # оператор, а не очередной раунд и не тихое закрытие.
-                added.append({
-                    "severity": "major", "category": "scope", "file": "",
-                    "confidence": 1.0, "intent": True,
-                    "issue": f"исполнитель заявил невыполнение пункта {key}: "
-                             f"{texts[key]}"})
-    result = dict(verdict,
-                  acceptance=[marks[k] for k in texts if k in marks])
+        # intent: невыполнение, заявленное самим исполнителем, решает
+        # оператор, а не очередной раунд и не тихое закрытие.
+        added += [{"severity": "major", "category": "scope", "file": "",
+                   "confidence": 1.0, "intent": True,
+                   "issue": f"исполнитель заявил невыполнение пункта {k}: "
+                            f"{texts[k]}"}
+                  for k in declared_unmet(loop.config, task, report)]
+    result = dict(verdict, acceptance=[
+        dict(marks[k], id=k) for k in texts if k in marks])
     if added:
         result["verdict"] = "request_changes"
         result["findings"] = [*(verdict.get("findings") or []), *added]
@@ -190,7 +219,9 @@ def done_fields(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
     if not enabled(loop.config):
         return {}
     marks = _marks(verdict)
-    return {"acceptance": [
+    # Отдельное поле: `acceptance` как список строк читают все роли, и
+    # возврат закрытой задачи в работу не должен их ломать.
+    return {"acceptance_marks": [
         {"id": key, "text": text,
          "met": marks.get(key, {}).get("met", "unverifiable"),
          "evidence": str(marks.get(key, {}).get("evidence") or "")}
@@ -202,8 +233,8 @@ def lines(task: dict[str, Any]) -> list[str]:
     label = {"yes": "   да          ", "no": "!! НЕ ВЫПОЛНЕН ",
              "unverifiable": "?? НЕ ПРОВЕРЕН "}
     out = []
-    for a in task.get("acceptance") or []:
-        if isinstance(a, dict) and "met" in a:
+    for a in task.get("acceptance_marks") or []:
+        if isinstance(a, dict):
             ev = f" ({a['evidence']})" if a.get("evidence") else ""
             out.append(f"  {label.get(str(a['met']), label['unverifiable'])}"
                        f"[{a.get('id')}] {a.get('text')}{ev}")
