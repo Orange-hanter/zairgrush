@@ -158,12 +158,22 @@ def quota_error(envelope: Any) -> str | None:
 # прогона врёт в другую сторону), но руке он не принадлежит: в знаменатель
 # «мажоров на доллар» он не идёт. Невалидный вердикт от живой модели —
 # другое дело: это провал руки (`invalid_verdict`), он в знаменателе.
-PROVIDER_FAILURES = ("quota", "safeguard", "timeout", "network")
+PROVIDER_FAILURES = ("quota", "safeguard", "timeout", "network", "auth")
 SAFEGUARD_MARKERS = ("safeguards flagged", "safeguard")
+AUTH_MARKERS = ("failed to authenticate", "api error: 401", "api error: 403")
+
+
+def auth_error(envelope: Any) -> bool:
+    """401/403: провайдер не пустил к модели."""
+    if not isinstance(envelope, dict) or not envelope.get("is_error"):
+        return False
+    text = str(envelope.get("result") or "").lower()
+    return (envelope.get("api_error_status") in (401, 403)
+            or any(m in text for m in AUTH_MARKERS))
 
 
 def provider_failure(envelope: Any, run_reason: str | None) -> str | None:
-    """Причина отказа провайдера — quota | safeguard | timeout | network.
+    """Причина отказа провайдера — quota | safeguard | auth | timeout | network.
 
     None — отказа провайдера нет (вердикт мог быть и невалидным: это уже
     вина руки). `network` — любая ошибка API/транспорта без более узкого
@@ -178,6 +188,8 @@ def provider_failure(envelope: Any, run_reason: str | None) -> str | None:
         text = str(envelope.get("result") or "").lower()
         if any(m in text for m in SAFEGUARD_MARKERS):
             return "safeguard"
+        if auth_error(envelope):
+            return "auth"
         if (envelope.get("terminal_reason") == "api_error"
                 or text.startswith("api error")):
             return "network"

@@ -165,7 +165,8 @@ def validate(config: dict[str, Any]) -> list[str]:
             continue
         if engine != "openrouter":
             continue
-        for slug in role_models(config, role):
+        spare = config.get("review_fallback_model")
+        for slug in role_models(config, role) + ([spare] if spare else []):
             if not isinstance(slug, str) or not slug:
                 out.append(f"{role}: для openrouter не задана модель")
             elif slug not in models:

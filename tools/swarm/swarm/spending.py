@@ -119,9 +119,12 @@ OPENROUTER_REVIEW_KEYS = ("review_engine", "confirm_engine", "audit_engine",
 
 def openrouter_roles(config: dict[str, Any]) -> tuple[bool, bool]:
     """(исполнитель, ревью) — какие роли платят через OpenRouter."""
+    ladder = config.get("executor_ladder")
+    models = [config.get("executor_model"),
+              *(ladder if isinstance(ladder, list) else [])]
     executor = (
         config.get("executor_engine") == "opencode"
-        or str(config.get("executor_model") or "").startswith("opencode:"))
+        or any(str(m or "").startswith("opencode:") for m in models))
     review = any(config.get(k) == "openrouter" for k in OPENROUTER_REVIEW_KEYS)
     return executor, review
 

@@ -73,6 +73,9 @@ KNOWN_CONFIG_KEYS = frozenset(
         "executor_model",
         "executor_engine",
         "executor_effort",
+        "executor_ladder",
+        "ladder_rounds",
+        "review_fallback_model",
         "opencode_steps",
         "openrouter",
         "executor_budget_usd",
@@ -216,6 +219,10 @@ def load_config(root: str | pathlib.Path) -> dict[str, Any]:
                 )
             for problem in load_mod("orconfig").validate(parsed):
                 print(f"ВНИМАНИЕ: {path}: {problem}", file=sys.stderr)
+            try:
+                load_mod("ladder").check(parsed)
+            except ValueError as e:
+                print(f"ВНИМАНИЕ: {path}: {e}", file=sys.stderr)
             if "gate_lanes" in parsed:
                 # Отказ, а не предупреждение: кривой лейн — это проверка,
                 # которую оператор считает включённой.

@@ -94,6 +94,8 @@ KIND_RU = {
     "round_futile": "раунд сорвался до суждения",
     "futile_exhausted": "бесплодные раунды исчерпаны",
     "agent_gave_up": "исполнитель сдался",
+    "executor_escalated": "исполнитель сменён на следующую ступень",
+    "review_fallback": "ревью на запасной модели",
     "review_deferred": "ревью отложено до пакета майлстоуна",
     "review_immediate": "ревью сразу, мимо пакета",
     "batch_review": "пакетное ревью майлстоуна",
@@ -698,6 +700,14 @@ NARRATORS: dict[str, Narrator] = {
     # Сдача исполнителя — факт, а не мнение: фраза называет раунд и суть
     # (summary — единственное, что гарантировано контрактом отчёта), а qid
     # связывает маркер с открытым вопросом, который сдача породила.
+    "executor_escalated": lambda r: (
+        (f"исполнитель не сошёлся к раунду {r.get('round')} "
+         f"({_s(r.get('why'))}): {_s(r.get('from'))} -> {_s(r.get('to'))}"),
+        {"round", "why", "from", "to"}),
+    "review_fallback": lambda r: (
+        (f"ревью раунда {r.get('round')} ушло на запасную модель "
+         f"({_s(r.get('why'))}): {_s(r.get('from'))} -> {_s(r.get('to'))}"),
+        {"round", "why", "from", "to"}),
     "agent_gave_up": lambda r: (
         (f"исполнитель сдался в раунде {r.get('round')}: "
          f"{_s(r.get('summary'))} (вопрос {r.get('qid')})"),

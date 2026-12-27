@@ -34,6 +34,30 @@ SW = pathlib.Path(__file__).resolve().parent
 
 # (имя, файл, было, стало, чем обязана ловиться)
 MUTATIONS = [
+    # --- RSF-004: ступени исполнителя и запасная модель ревью ---
+    ("ступени: одна ступень используется повторно",
+     "swarm/ladder.py",
+     """    return ladder[used] if used < len(ladder) else None""",
+     """    return ladder[0] if ladder else None""",
+     "test_ladder"),
+    ("ступени: вердикт blocked запускает ступень",
+     "swarm/loop.py",
+     ("""                if verdict["verdict"] == "request_changes" and """
+      """ladder.next_rung("""),
+     """                if ladder.next_rung(""",
+     "test_ladder"),
+    ("ступени: подмена не снимается после задачи",
+     "swarm/loop.py",
+     """                    self.config, self.agents.config = self._ladder_base
+""",
+     """                    pass
+""",
+     "test_ladder"),
+    ("запасная модель: вызывается и при невалидном вердикте",
+     "swarm/reviewer.py",
+     """                                  "auth") else None""",
+     """                                  "auth", "invalid_verdict") else None""",
+     "test_ladder"),
     # --- размер диффа и тяжесть находок в строке метрик ---
     ("метрика: размер диффа считается по свёрнутому, а не по сырому",
      "swarm/reviewer.py",
@@ -376,8 +400,8 @@ MUTATIONS = [
     (
         "вердикт: повтор уходит без причины отказа",
         "swarm/reviewer.py",
-        "                           retry_note=str(problem), diff=batch_diff)",
-        '                           retry_note="", diff=batch_diff)',
+        "        return again(2, fallback, str(problem))",
+        '        return again(2, fallback, "")',
         "test_review_failure",
     ),
     (
@@ -482,8 +506,8 @@ MUTATIONS = [
     ("гейт: запуск исполнителя не сбрасывает зелёный",
      "swarm/loop.py",
      """        self.gate_green = None
-        plan = duel.plan(self.config, task["id"])""",
-     """        plan = duel.plan(self.config, task["id"])""",
+        # Дуэль на ступени не играется: конфиг плеча перебил бы её модель.""",
+     """        # Дуэль на ступени не играется: конфиг плеча перебил бы её модель.""",
      "test_gate_reuse"),
     # --- гейт: лейны ---
     ("лейны: лейны не запускаются",

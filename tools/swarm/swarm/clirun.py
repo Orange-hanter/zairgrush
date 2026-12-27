@@ -147,6 +147,7 @@ def _engine_preflight(cfg: dict[str, Any]) -> bool:
     engines = cli.load_mod("engines")
     try:
         engine, model = engines.resolve(cfg)
+        cli.load_mod("ladder").check(cfg)
     except ValueError as e:
         print(f"движок исполнителя не выбран: {e}", file=sys.stderr)
         return False

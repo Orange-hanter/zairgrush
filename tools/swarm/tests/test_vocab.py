@@ -183,6 +183,7 @@ class TestEveryEmittedKindIsNamed(unittest.TestCase):
         "review_deferred", "review_immediate", "batch_review",
         "batch_review_failed", "batch_fix_created", "acceptance_unmet",
         "acceptance_evidence_missing", "acceptance_undeclared",
+        "executor_escalated", "review_fallback",
         "open_major_blocks", "polish_round",
     ]
 
