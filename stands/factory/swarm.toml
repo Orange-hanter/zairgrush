@@ -29,12 +29,17 @@ minor_fix_rounds = 0         # 1 — раунд доводки по мелоча
 
 # СВОЁ. Правится только файл, названный в paths задачи явно. Сюда входит всё,
 # что исполняет или читает гейт: иначе исполнитель чинит гейт вместо кода.
-protected_paths = ["test/**", "tests/**", "**/*.spec.*", "**/*.test.*",
-                   "scripts/**", "package.json", "package-lock.json", ".npmrc",
-                   "tsconfig*.json", "eslint.config.*", ".eslintrc*",
-                   "jest.config.*", "vitest.config.*", ".github/**",
-                   ".gitlab-ci.yml", ".githooks/**", "swarm.toml",
-                   "CLAUDE.md", "AGENTS.md"]
+# Сопоставление — fnmatch: `*` захватывает и `/`, поэтому `*package.json`
+# закрывает и корень, и вложенные пакеты, а `**/x` корень пропускает.
+# swarm.toml и .swarm/ здесь бесполезны: страж границ их не судит.
+protected_paths = ["test/**", "tests/**", "*/test/**", "*/tests/**",
+                   "*__tests__/**", "*.spec.*", "*.test.*", "scripts/**",
+                   "*/scripts/**", "*package.json", "*package-lock.json",
+                   "*.npmrc", "*tsconfig*.json", "*eslint.config.*",
+                   "*.eslintrc*", "*jest*.config.*", "*jest*.json",
+                   "*vite*.config.*", "*babel.config.*", ".github/**",
+                   ".gitlab-ci.yml", ".githooks/**", "*CLAUDE.md",
+                   "*AGENTS.md"]
 
 # --- Деньги -------------------------------------------------------------
 # total считает все роли, Claude тоже; ключ OpenRouter платит за исполнителя.
