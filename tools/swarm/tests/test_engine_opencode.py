@@ -40,6 +40,7 @@ STEP_COST = (600 * 1.0 + 200 * 2.0 + 400 * 0.5) / 1e6
 
 def config(**extra):
     cfg = {"executor_engine": "opencode", "executor_model": SLUG,
+           "total_budget_usd": 100, "executor_budget_usd": 10,
            "openrouter": {"code": "allow",
                           "models": {SLUG: {"order": ["x"], "price": PRICE}}}}
     cfg.update(extra)
@@ -143,6 +144,14 @@ class FakeBinary(RepoCase):
                           (root / "package-lock.json").read_text())
             self.assertEqual(start["env"]["OPENCODE_TEST_HOME"],
                              start["env"]["XDG_CONFIG_HOME"])
+
+    def test_engine_chosen_past_the_preflight_needs_caps(self):
+        self.binary()
+        for key in ("total_budget_usd", "executor_budget_usd"):
+            with self.subTest(key=key), \
+                    self.assertRaisesRegex(engines.EngineError, key):
+                self.implement(**{key: None})
+        self.assertFalse((self.bin / "runs").exists())
 
     def implement(self, **extra):
         agents = ag.Agents(self.state, config(**extra))

@@ -306,6 +306,13 @@ def opencode_call(
     if kind != "opencode":
         yield {}, {}
         return
+    # Движок бывает выбран самой задачей (executor_model = "opencode:…"),
+    # мимо предстартовой проверки конфига.
+    missing = spending.openrouter_preflight(
+        {**agents.config, "executor_engine": kind, "review_engine": "claude"})
+    if missing:
+        msg = f"opencode без потолков не запускается: {', '.join(missing)}"
+        raise engines.EngineError(msg)
     with tempfile.TemporaryDirectory(prefix="swarm-opencode-",
                                      ignore_cleanup_errors=True) as xdg:
         env = engines.opencode_env(agents.config, model, xdg)
