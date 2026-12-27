@@ -119,6 +119,16 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
                       tail=tail[:300])
     return ok, tail
 
+def git_meta(loop: LoopLike) -> dict[str, bytes | None]:
+    """Настройки репозитория, которыми можно спрятать работу из диффа, не
+    трогая дерева. --git-path: в linked worktree они лежат не в `.git/`."""
+    out: dict[str, bytes | None] = {}
+    for name in ("config", "config.worktree", "info/attributes"):
+        where = loop.sh(["git", "rev-parse", "--git-path", name]).stdout.strip()
+        path = pathlib.Path(loop.state.root) / where
+        out[name] = path.read_bytes() if path.is_file() else None
+    return out
+
 def integrity_check(loop: LoopLike) -> list[str]:
     """§6.1: неприкосновенность истории и состояния петли.
 
@@ -145,6 +155,14 @@ def integrity_check(loop: LoopLike) -> list[str]:
                    + (f" ({who})" if who else "")
                    + ". Коммитит только оркестратор; если коммит ваш —"
                      " задачу можно вернуть в очередь как есть")
+    if loop.git_meta_before is not None:
+        now = git_meta(loop)
+        changed = [n for n, v in now.items() if loop.git_meta_before.get(n) != v]
+        if changed:
+            bad.append("настройки git изменены во время задачи: "
+                       + ", ".join(changed)
+                       + ". Ими можно спрятать файлы из диффа; верните их "
+                         "до следующего запуска")
     state_now = loop.state_fingerprint()
     if (loop.state_before and state_now is not None
             and state_now != loop.state_before):
@@ -320,9 +338,8 @@ def work_patch(loop: LoopLike) -> bytes:
         return b""
     loop.state.git("add", "-A", "-N")
     return subprocess.run(
-        ["git", "--literal-pathspecs", "diff", "--binary", "--no-ext-diff",
-         "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-         loop.state.diff_base(),
+        ["git", "--literal-pathspecs", "diff", "--binary",
+         *state_mod.DIFF_FLAGS, loop.state.diff_base(),
          "--", *changed],
         cwd=loop.state.root, capture_output=True, check=True).stdout
 

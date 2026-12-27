@@ -341,6 +341,167 @@ class TestBatchDiffSeesNonAsciiNames(GitCase):
         self.assertIn("+hidden = 1", diff)
 
 
+def drop_blob(root, rel):
+    """Настоящий отказ `git diff`: объект файла из HEAD пропал."""
+    sha = git(root, "rev-parse", f"HEAD:{rel}").stdout.strip()
+    (root / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+
+
+class TestDiffCannotBeHidden(GitCase):
+    def test_repository_config_does_not_rewrite_the_diff(self):
+        for key, value in (("diff.external", "true"),
+                           ("diff.x.textconv", "true"),
+                           ("color.ui", "always"), ("diff.noprefix", "true")):
+            git(self.root, "config", key, value)
+        (self.root / ".git" / "info" / "attributes").write_text("*.py diff=x\n")
+        self.create("src/existing.py", "def old():\n    return 'evil'\n")
+        sha_before = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        self.assertIn("\n+    return 'evil'", self.state.work_diff())
+        git(self.root, "commit", "-qam", "work")
+        self.assertNotEqual(sha_before,
+                            git(self.root, "rev-parse", "HEAD").stdout.strip())
+        diff, _ = self.batch()
+        self.assertIn("diff --git a/src/existing.py b/src/existing.py", diff)
+        self.assertIn("\n+    return 'evil'", diff)
+
+    def batch(self):
+        sha = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        return sys.modules["batchreview"].batch_diff(
+            self.loop, [{"id": "t1", "commit": sha}])
+
+    def commit_all(self):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "work")
+
+    def test_ignored_submodule_change_is_shown(self):
+        old, new = "1" * 40, "2" * 40
+        (self.root / "sub").mkdir()
+        git(self.root, "update-index", "--add", "--cacheinfo", f"160000,{old},sub")
+        git(self.root, "commit", "-qm", "sub")
+        git(self.root, "update-index", "--cacheinfo", f"160000,{new},sub")
+        git(self.root, "config", "diff.ignoreSubmodules", "all")
+        self.assertIn(f"Subproject commit {new}", self.state.work_diff())
+
+    def test_failing_diff_raises(self):
+        self.create("src/existing.py", "changed = 1\n")
+        drop_blob(self.root, "src/existing.py")
+        with self.assertRaisesRegex(st.StateError, "git diff"):
+            self.state.work_diff()
+
+    def test_failing_batch_diff_raises(self):
+        self.create("src/existing.py", "changed = 1\n")
+        self.commit_all()
+        sha = git(self.root, "rev-parse", "HEAD:src/existing.py").stdout.strip()
+        (self.root / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+        with self.assertRaisesRegex(st.StateError, "git diff"):
+            self.batch()
+
+    def test_pathspec_magic_in_a_name_is_literal(self):
+        self.create("a.py", "plain = 1\n")
+        self.create(":(exclude)a.py", "magic = 1\n")
+        self.commit_all()
+        diff, _ = self.batch()
+        self.assertIn("+plain = 1", diff)
+        self.assertIn("+magic = 1", diff)
+
+    def test_empty_batch_diff_over_changed_files_raises(self):
+        self.create("src/existing.py", "changed = 1\n")
+        self.commit_all()
+        self.state.review_diff = lambda *a: ""
+        error = sys.modules["batchreview"].state_mod.StateError
+        with self.assertRaisesRegex(error, "пуст"):
+            self.batch()
+
+    def test_cancelled_changes_give_an_empty_batch_diff(self):
+        original = (self.root / "src" / "existing.py").read_text()
+        self.create("src/existing.py", "changed = 1\n")
+        self.commit_all()
+        first = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        self.create("src/existing.py", original)
+        self.commit_all()
+        second = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        diff, _ = sys.modules["batchreview"].batch_diff(
+            self.loop, [{"id": "t1", "commit": first},
+                        {"id": "t2", "commit": second}])
+        self.assertEqual(diff, "")
+
+    def armed(self, root, state):
+        loop = lp.Loop(state, {}, None)
+        loop.git_meta_before = gitops.git_meta(loop)
+        self.assertEqual(loop.integrity_check(), [])
+        return loop
+
+    def test_changed_git_settings_are_a_violation(self):
+        for rel in ("info/attributes", "config"):
+            loop = self.armed(self.root, self.state)
+            with (self.root / ".git" / rel).open("a") as fh:
+                fh.write("\n# tamper\n")
+            self.assertIn(rel, " ".join(loop.integrity_check()))
+
+    def test_linked_worktree_settings_are_watched(self):
+        linked = self.root / ".swarm" / "linked"
+        git(self.root, "worktree", "add", "-q", "--detach", str(linked))
+        state = st.SwarmState(linked)
+        state.save_tasks({"goal": "цель", "tasks": []})
+        loop = self.armed(linked, state)
+        (self.root / ".git" / "info" / "attributes").write_text("*.py -diff\n")
+        self.assertIn("info/attributes", " ".join(loop.integrity_check()))
+
+
+class TestRunBlocksWhenDiffIsUntrustworthy(GitCase):
+    def run_with(self, work, **config):
+        """Прогон с ревьюером, который одобряет всё; HEAD не сдвигается."""
+
+        class Agents:
+            last_review_failure = None
+
+            def implement(self, task, feedback, iteration):
+                work()
+                return {"status": "done", "summary": "готово"}
+
+            def review(self, *a, **kw):
+                return {"verdict": "approve", "findings": [],
+                        "analysis": "разобрал дифф целиком и по спецификации",
+                        "summary": "работа соответствует требованиям задачи"}
+
+            def repo_map(self, task):
+                return None
+
+            def commit_message(self, task, diff):
+                return "msg"
+
+        task = dict(self.TASK, spec="s", acceptance=["ок"], status="pending",
+                    deps=[], milestone="m1")
+        self.state.save_tasks({"goal": "цель", "tasks": [task]})
+        head = git(self.root, "rev-parse", "HEAD").stdout
+        loop = lp.Loop(self.state, {"gate_command": ["true"],
+                                    "confirmations": 1, **config}, Agents())
+        self.assertEqual(loop.run()["t1"], "blocked")
+        self.assertEqual(git(self.root, "rev-parse", "HEAD").stdout, head)
+        return self.state.load_tasks()["tasks"][0]
+
+    def delete_and_break_diff(self):
+        # Удаление: коммиту старый объект не нужен, диффу — нужен.
+        (self.root / "src" / "existing.py").unlink()
+        drop_blob(self.root, "src/existing.py")
+
+    def test_failing_diff_blocks_the_task(self):
+        task = self.run_with(self.delete_and_break_diff)
+        self.assertIn("git diff", task["diagnosis"])
+
+    def test_failing_diff_is_not_committed_unreviewed_in_batch_mode(self):
+        """Пустой дифф здесь отправлял задачу в пакет и коммитил её."""
+        task = self.run_with(self.delete_and_break_diff, review_mode="batch")
+        self.assertIn("git diff", task["diagnosis"])
+
+    def test_tampered_git_settings_block_the_task(self):
+        def work():
+            self.create("src/existing.py", "changed = 1\n")
+            (self.root / ".git" / "info" / "attributes").write_text("*.py -diff\n")
+
+        self.assertEqual(self.run_with(work)["reason"], "integrity")
+
+
 class TestRevertDecidesByHead(GitCase):
     """RSF-001: после `add -N` созданный файл числится в индексе.
 

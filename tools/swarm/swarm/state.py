@@ -63,6 +63,13 @@ def owned_by_loop(path: str) -> bool:
     return any(path == r or path.startswith(r + "/") for r in OWNED_ROOTS)
 
 
+# Конфиг репозитория не должен уметь прятать или подменять дифф. `--text`
+# намеренно нет: настоящие бинарники уехали бы в промпт.
+DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--no-color",
+              "--src-prefix=a/", "--dst-prefix=b/", "--no-renames",
+              "--ignore-submodules=none")
+
+
 class StateError(Exception):
     """Состояние на диске противоречиво — петля обязана остановиться."""
 
@@ -416,6 +423,18 @@ class SwarmState:
             return "HEAD"
         return self.git("hash-object", "-t", "tree", os.devnull).stdout.strip()
 
+    def checked_git(self, *args: str) -> str:
+        """stdout git; отказ — исключение, а не пустой ответ."""
+        r = self.git(*args)
+        if r.returncode != 0:
+            raise StateError(f"git {' '.join(args[:2])} не отработал (код "
+                             f"{r.returncode}): {(r.stderr or '').strip()[:300]}")
+        return r.stdout
+
+    def review_diff(self, *args: str) -> str:
+        """Единственный способ построить дифф для ревьюера."""
+        return self.checked_git("diff", *DIFF_FLAGS, *args)
+
     def work_diff(self) -> str:
         """Дифф работы агента, включая СОЗДАННЫЕ файлы.
 
@@ -431,10 +450,9 @@ class SwarmState:
         конфига петли — не работа агента, и ревьюер не должен ни судить
         её, ни тратить на неё бюджет.
         """
-        self.git("add", "-A", "-N")
-        # --no-renames: перенос — это видимые удаление и новый файл.
-        return self.git("diff", "--no-renames", self.diff_base(), "--", ".",
-                        *OWNED_EXCLUDE_PATHSPECS).stdout
+        self.checked_git("add", "-A", "-N")
+        return self.review_diff(self.diff_base(), "--", ".",
+                                *OWNED_EXCLUDE_PATHSPECS)
 
     def total_spend(self) -> float:
         """Сколько уже стоил прогон. Считается по факту из метрик.

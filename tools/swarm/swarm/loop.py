@@ -155,6 +155,7 @@ class Loop:
         self.run_dirt: set[str] = set()  # дерево до старта ПРОГОНА
         self.head_before: str | None = None  # история до старта задачи
         self.state_before: str | None = None  # состояние петли до старта
+        self.git_meta_before: dict[str, bytes | None] | None = None
         # Отпечаток дерева последнего зелёного гейта (gitops.gate).
         self.gate_green: str | None = None
         self.gate_green_tail = ""
@@ -663,6 +664,7 @@ class Loop:
             )
         self.head_before = self.sh(["git", "rev-parse", "HEAD"]).stdout.strip()
         self.state_before = self.state_fingerprint()
+        self.git_meta_before = gitops.git_meta(self)
 
         ok, tail = self.gate(task)
         if not ok:
@@ -1475,11 +1477,12 @@ class Loop:
             key = (milestone, tuple(sorted(str(t["id"]) for t in tasks)))
             if key in self._batch_tried:
                 continue
-            if (not force and batchreview.work_open(data, milestone)
-                    and batchreview.diff_lines(self, tasks) < cap):
-                continue
-            self._batch_tried.add(key)
             try:
+                # Замер размера тоже строит дифф и может отказать.
+                if (not force and batchreview.work_open(data, milestone)
+                        and batchreview.diff_lines(self, tasks) < cap):
+                    continue
+                self._batch_tried.add(key)
                 outcome = batchreview.review(self, milestone)
             except spending.BudgetExhaustedError as e:
                 # Потолок прогона пробит: пакеты ждут следующего `go` с
@@ -1696,7 +1699,8 @@ class Loop:
                 tid, ASK_USER, f"прогон прерван аварией: {reason}", stash=stash
             )
             self.state.set_status(
-                tid, "blocked", reason="crash", stash=stash, question_id=qid
+                tid, "blocked", reason="crash", stash=stash, question_id=qid,
+                diagnosis=f"прогон прерван аварией: {reason}",
             )
         except Exception as e:
             # Отказ самого регистратора аварии нельзя терять: иначе задача

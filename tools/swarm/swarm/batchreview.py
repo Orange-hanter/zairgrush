@@ -126,8 +126,8 @@ def _order(loop: LoopLike, shas: list[str]) -> list[str]:
 def _touched(loop: LoopLike, sha: str) -> list[str]:
     # -z: не-ASCII имя в кавычках не совпало бы с pathspec, и файл выпал бы
     # из диффа пакета.
-    out = _git(loop, "diff-tree", "--no-commit-id", "--name-only", "-r",
-               "--root", "-z", sha)
+    out = str(loop.state.checked_git(
+        "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha))
     return [name for name in out.split("\0") if name]
 
 
@@ -152,8 +152,16 @@ def batch_diff(loop: LoopLike, tasks: list[dict[str, Any]]
     parent = _git(loop, "rev-parse", "--verify", "-q",
                   f"{ordered[0]}^").strip()
     base = parent or EMPTY_TREE
-    diff = _git(loop, "diff", base, "HEAD", "--", *sorted(owner),
-                *state_mod.OWNED_EXCLUDE_PATHSPECS)
+    # literal: имя вида `:(exclude)a.py` — файл, а не команда pathspec.
+    specs = [*(f":(top,literal){p}" for p in sorted(owner)),
+             *state_mod.OWNED_EXCLUDE_PATHSPECS]
+    diff = str(loop.state.review_diff(base, "HEAD", "--", *specs))
+    # Пустой дифф одобряется без ревьюера, поэтому пустоту подтверждает
+    # plumbing: он не читает настроек показа.
+    if not diff.strip() and loop.state.checked_git(
+            "diff-tree", "-r", "--name-only", base, "HEAD", "--", *specs):
+        raise state_mod.StateError(
+            "дифф пакета пуст, а файлы пакета отличаются от базы")
     return diff, owner
 
 
