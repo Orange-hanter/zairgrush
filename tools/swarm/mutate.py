@@ -766,6 +766,11 @@ MUTATIONS = [
      '"--root", "-z", sha)',
      '"--root", sha)',
      "test_git_integration"),
+    ("откат: удаление сквозь симлинк уходит за пределы репозитория",
+     "swarm/pathsafe.py",
+     "    return any((root / parent).is_symlink()",
+     "    return False and any((root / parent).is_symlink()",
+     "test_git_integration"),
 ]
 
 

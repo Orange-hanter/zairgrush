@@ -78,3 +78,14 @@ def escapes_root(root: pathlib.Path, rel: str | pathlib.PurePath) -> bool:
     resolved_root = root.resolve()
     resolved = (root / rel).resolve()
     return not resolved.is_relative_to(resolved_root)
+
+
+def behind_symlink(root: pathlib.Path, rel: str) -> bool:
+    """Есть ли симлинк среди РОДИТЕЛЕЙ rel внутри корня.
+
+    Для удаления: сам симлинк снять безопасно, а путь сквозь него ведёт
+    к чужому файлу — снаружи дерева или в другом его каталоге. Поэтому
+    не `escapes_root`: тот резолвит и последний компонент.
+    """
+    return any((root / parent).is_symlink()
+               for parent in list(pathlib.PurePath(rel).parents)[:-1])

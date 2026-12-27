@@ -421,6 +421,40 @@ class TestRevertDecidesByHead(GitCase):
         self.assertEqual((self.root / "new.txt").read_text(), "агент\n")
 
 
+class TestRevertStaysInsideRepository(GitCase):
+    """Каталог, подменённый симлинком наружу, не даёт удалить чужое."""
+
+    def swap_for_link(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        precious = pathlib.Path(outside.name) / "f"
+        precious.write_text("чужое\n")
+        (self.root / "d" / "f").unlink()
+        (self.root / "d").rmdir()
+        (self.root / "d").symlink_to(outside.name)
+        return precious
+
+    def assert_reverted_safely(self, precious):
+        self.loop.revert()
+        self.assertEqual(precious.read_text(), "чужое\n")
+        self.assertFalse((self.root / "d").is_symlink())
+        self.assertEqual(git(self.root, "status", "--porcelain", "-uall", "--",
+                             ".", ":(exclude).swarm").stdout, "")
+
+    def test_created_file_behind_symlinked_parent(self):
+        self.create("d/f")
+        self.state.work_diff()
+        self.assert_reverted_safely(self.swap_for_link())
+
+    def test_tracked_file_behind_symlinked_parent(self):
+        """`checkout HEAD` заменяет симлинк каталогом, а не пишет сквозь."""
+        self.create("d/f", "в HEAD\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "d")
+        self.assert_reverted_safely(self.swap_for_link())
+        self.assertEqual((self.root / "d" / "f").read_text(), "в HEAD\n")
+
+
 class TestCommitMatchesReview(GitCase):
     """Коммитится ровно то, что видел ревьюер."""
 

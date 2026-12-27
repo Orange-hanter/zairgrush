@@ -23,6 +23,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote as boundarynote_mod  # noqa: E402
+import pathsafe  # noqa: E402
 import state as state_mod  # noqa: E402
 
 if TYPE_CHECKING:
@@ -349,10 +350,15 @@ def revert(loop: LoopLike) -> list[str]:
     for path in changed:
         if path in in_head:
             continue
+        # Сквозь подменённый симлинком каталог нельзя ни нам, ни git:
+        # `rm -f` удаляет такой файл снаружи сам. Снимаем только запись
+        # индекса, симлинк — отдельный изменённый путь.
+        linked = pathsafe.behind_symlink(loop.state.root, path)
         loop.sh(["git", "--literal-pathspecs", "rm", "-f", "--quiet",
-                 "--ignore-unmatch", "--", path])
+                 "--ignore-unmatch", *(["--cached"] if linked else []),
+                 "--", path])
         target = loop.state.root / path
-        if target.is_symlink() or target.is_file():
+        if not linked and (target.is_symlink() or target.is_file()):
             target.unlink()
     restore = [p for p in changed if p in in_head]
     if restore:
