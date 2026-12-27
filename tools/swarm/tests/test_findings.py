@@ -139,7 +139,7 @@ class TestLedger(Case):
             return {r["issue"]: r["status"] for r in ledger.update(
                 self.state, dict(TASK), ledger.task_rows(self.state, "t1"),
                 {"verdict": verdict, "findings": found}, suppressed,
-                round_no, sha, False, "m")}
+                round_no, sha, "m")}
 
         update([finding("A"), finding("B")], [], 1, "d1")
         self.assertEqual(update([], [finding("A")], 2, "d2", "blocked"),
@@ -161,7 +161,7 @@ class TestLedger(Case):
             rows = ledger.update(
                 self.state, dict(TASK), rows,
                 {"verdict": "request_changes", "findings": list(found)},
-                list(suppressed), 1, sha, False, "m")
+                list(suppressed), 1, sha, "m")
             return rows[0]["status"], rows[0]["severity"]
 
         blocker = finding("дыра", severity="blocker")
@@ -170,8 +170,11 @@ class TestLedger(Case):
         self.assertEqual(update("d1", major), ("open", "blocker"))
         self.assertEqual(update("d1", suppressed=[major]), ("open", "blocker"))
         self.assertEqual(update("d2", major), ("open", "major"))
-        self.assertEqual(update("d1"), ("open", "major"))
-        self.assertEqual(update("d3"), ("fixed", "major"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+        self.assertEqual(update("d3"), ("fixed", "blocker"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+        self.assertEqual(update("d4", suppressed=[major]), ("waived", "major"))
+        self.assertEqual(update("d4"), ("waived", "major"))
         self.assertEqual(update("d1"), ("open", "blocker"))
 
     def test_hostile_id_and_broken_line(self):
@@ -179,7 +182,7 @@ class TestLedger(Case):
 
         ledger.update(self.state, {"id": "../x"}, [],
                       {"verdict": "approve", "findings": [finding("A")]},
-                      [], 1, "d", False, None)
+                      [], 1, "d", None)
         files = list((self.state.dir / "findings").glob("*.jsonl"))
         self.assertEqual(len(files), 1)
         self.assertFalse((self.state.dir / "x.jsonl").exists())
