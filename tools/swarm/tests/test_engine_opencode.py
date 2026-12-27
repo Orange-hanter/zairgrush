@@ -242,7 +242,7 @@ class TestOutcome(FakeBinary):
 
     def test_402_names_the_empty_balance(self):
         self.binary(fixture("error-401.jsonl").replace("401", "402"))
-        with self.assertRaisesRegex(lp.ExecutorUnavailableError,
+        with self.assertRaisesRegex(executor.spending.CreditExhaustedError,
                                     "кредит OpenRouter исчерпан"):
             self.implement()
 

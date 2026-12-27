@@ -478,7 +478,7 @@ def collect(root: str | pathlib.Path) -> dict[str, Any]:
     spend_raw: dict[str, float] = {}
     total_raw = 0.0
     for m in metrics:
-        cost = _num(m.get("cost_usd"))
+        cost = state_mod.row_cost(m)
         if cost:
             spend_raw[_key(m)] = spend_raw.get(_key(m), 0.0) + cost
             total_raw += cost

@@ -631,7 +631,9 @@ class Loop:
                 # Страж вызова (spending.guard) останавливает ход ТЕМ ЖЕ
                 # терминальным путём, что и проверка между раундами:
                 # задача ни в чём не виновата — pending, работа в stash.
-                return self._budget_stop(task, e.spent, e.budget)
+                return self._budget_stop(
+                    task, e.spent, e.budget,
+                    credit=isinstance(e, spending.CreditExhaustedError))
             finally:
                 # Любой выход из задачи, а не только проверка перед ревью:
                 # гейт, спор или авария до неё не доходят.
@@ -662,9 +664,11 @@ class Loop:
         spent: float,
         budget: Any,
         iteration: int | None = None,
+        credit: bool = False,
     ) -> str:
-        """Терминальный исход «бюджет исчерпан» — ОДИН для обеих точек
-        останова: проверки перед раундом и стража отдельного вызова."""
+        """Терминальный исход «бюджет исчерпан» — ОДИН для всех точек
+        останова: проверки перед раундом, стража отдельного вызова и 402
+        от OpenRouter (credit)."""
         tid = task["id"]
         stash = self.cleanup(task, "budget")
         self.state.log(
@@ -674,13 +678,12 @@ class Loop:
             spent=spent,
             budget=budget,
             stash=stash,
+            why="openrouter_credit" if credit else None,
         )
         self.state.set_status(tid, "pending", stash=stash)
-        self.ui(
-            f"    БЮДЖЕТ ИСЧЕРПАН посреди задачи: ${spent} из "
-            f"${budget}; работа в stash, задача возвращена "
-            f"в очередь"
-        )
+        what = ("КРЕДИТ OpenRouter ИСЧЕРПАН" if credit else
+                f"БЮДЖЕТ ИСЧЕРПАН посреди задачи: ${spent} из ${budget}")
+        self.ui(f"    {what}; работа в stash, задача возвращена в очередь")
         return "budget_stop"
 
     def _run_task(self, task: dict[str, Any]) -> str:
@@ -1527,10 +1530,13 @@ class Loop:
                 # поднятым бюджетом, пометки ожидания на задачах целы.
                 self.state.log(
                     "batch_review_failed", milestone=milestone,
-                    tasks=list(key[1]), why="budget_exhausted",
+                    tasks=list(key[1]),
+                    why=("openrouter_credit"
+                         if isinstance(e, spending.CreditExhaustedError)
+                         else "budget_exhausted"),
                     spent=e.spent, budget=e.budget,
                 )
-                self.ui(f"    ПАКЕТ {milestone}: бюджет исчерпан — ревью "
+                self.ui(f"    ПАКЕТ {milestone}: {e} — ревью "
                         f"отложено до следующего прогона")
                 return created
             except Exception as e:

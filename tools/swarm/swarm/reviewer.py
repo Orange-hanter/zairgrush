@@ -413,7 +413,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
             provider_message=call.message, failure=call.failure,
             cost_usd=call.cost_usd, **money, **agents.last_tuning)
         if call.failure == "credits":
-            raise spending.BudgetExhaustedError(
+            raise spending.CreditExhaustedError(
                 agents.state.total_spend(),
                 spending.run_budget(agents.config) or 0.0, "review")
         if call.failure == "auth":

@@ -174,6 +174,27 @@ def git_z(root: str | pathlib.Path, *args: str) -> list[str]:
     return [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
 
 
+def row_cost(rec: Any) -> float:
+    """Сколько строка метрики стоит бюджету прогона.
+
+    Журнал читается как данные, а не как контракт: не число — ноль. При
+    cost_unknown берётся большее из оценки (cost_usd) и потолка вызова
+    (cost_cap), не сумма: это две оценки одних и тех же денег. Потолка
+    нет (money_bin) — остаётся оценка или ноль: выдумывать цену не из чего.
+    """
+    if not isinstance(rec, dict):
+        return 0.0
+
+    def number(value: Any) -> float:
+        ok = isinstance(value, int | float) and not isinstance(value, bool)
+        return float(value) if ok else 0.0
+
+    cost = number(rec.get("cost_usd"))
+    if rec.get("cost_unknown") is True:
+        return max(cost, number(rec.get("cost_cap")))
+    return cost
+
+
 class SwarmState:
     def __init__(self, root: str | pathlib.Path,
                  swarm_dir: str = ".swarm") -> None:
@@ -535,19 +556,17 @@ class SwarmState:
                     rec = json.loads(row)
                 except ValueError:
                     continue
-                # Валидный JSON — ещё не запись, а число — не любой
-                # cost_usd: строка `"x"` или строковая цена из чужого
-                # инструмента роняли ровно ту команду, которой считают
-                # деньги. Журнал читается как данные, а не как контракт.
-                cost = rec.get("cost_usd") if isinstance(rec, dict) else None
-                if isinstance(cost, int | float):
-                    total += cost
+                total += row_cost(rec)
         return round(total, 2)
 
     def metric(self, **payload: Any) -> None:
         obs.stamp(payload)
         with self.metrics_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        # Здесь, а не в ролях: событие не должно зависеть от того, кто писал.
+        if payload.get("cost_unknown"):
+            self.log("cost_unknown", task=payload.get("task"),
+                     phase=payload.get("phase"), cap=payload.get("cost_cap"))
 
     # --- инбокс вопросов к человеку ---------------------------------------
 

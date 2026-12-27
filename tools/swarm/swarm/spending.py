@@ -104,6 +104,43 @@ class BudgetExhaustedError(RuntimeError):
         )
 
 
+class CreditExhaustedError(BudgetExhaustedError):
+    """402 от OpenRouter: денег на ключе нет, хотя потолок прогона цел."""
+
+    def __init__(self, spent: float, budget: float, role: str = "") -> None:
+        super().__init__(spent, budget, role)
+        self.args = ("кредит OpenRouter исчерпан",)
+
+
+# Ключи, чьё значение "openrouter" делает роль ревью платной через API.
+OPENROUTER_REVIEW_KEYS = ("review_engine", "confirm_engine", "audit_engine",
+                          "arbiter_engine")
+
+
+def openrouter_roles(config: dict[str, Any]) -> tuple[bool, bool]:
+    """(исполнитель, ревью) — какие роли платят через OpenRouter."""
+    executor = (
+        config.get("executor_engine") == "opencode"
+        or str(config.get("executor_model") or "").startswith("opencode:"))
+    review = any(config.get(k) == "openrouter" for k in OPENROUTER_REVIEW_KEYS)
+    return executor, review
+
+
+def openrouter_preflight(config: dict[str, Any]) -> list[str]:
+    """Недостающие потолки стенда с ролями на OpenRouter. Пусто — годен.
+
+    Неявный потолок режима capped не в счёт: требуется число, написанное
+    оператором. Ноль — это «без потолка» (call_cap), то есть пропуск.
+    """
+    executor, review = openrouter_roles(config)
+    needed = [k for k, used in (("total_budget_usd", executor or review),
+                                ("executor_budget_usd", executor),
+                                ("review_budget_usd", review)) if used]
+    return [k for k in needed
+            if not (isinstance(value := config.get(k), int | float)
+                    and not isinstance(value, bool) and value > 0)]
+
+
 def guard(config: dict[str, Any], state: Any, role: str = "",
           cap_key: str = "") -> None:
     """Страж потолка прогона ВОКРУГ каждого вызова LLM.

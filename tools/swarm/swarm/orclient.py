@@ -110,15 +110,14 @@ def _retry_after(value: str | None) -> float | None:
         return None
 
 
-def chat(base_url: str, key: str, body: dict[str, Any],
-         timeout: float) -> dict[str, Any]:
-    """POST {base_url}/chat/completions. Любой отказ — OrError."""
+def _request(url: str, key: str, body: dict[str, Any] | None,
+             timeout: float) -> dict[str, Any]:
+    """POST с телом, GET без него. Любой отказ — OrError."""
     deadline = time.monotonic() + timeout
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         req = urllib.request.Request(  # noqa: S310 — схему проверяет orconfig
-            f"{base_url.rstrip('/')}/chat/completions",
-            data=json.dumps(body).encode(),
+            url, data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {key}",
                      "Content-Type": "application/json"})
         with opener.open(req, timeout=timeout) as resp:
@@ -149,6 +148,32 @@ def chat(base_url: str, key: str, body: dict[str, Any],
         raise OrError(code if isinstance(code, int) else 0,
                       redact(str(info.get("message")), key)[:600])
     return parsed
+
+
+def chat(base_url: str, key: str, body: dict[str, Any],
+         timeout: float) -> dict[str, Any]:
+    """POST {base_url}/chat/completions. Любой отказ — OrError."""
+    return _request(f"{base_url.rstrip('/')}/chat/completions", key, body,
+                    timeout)
+
+
+def key_info(base_url: str, key: str, timeout: float = 30.0) -> dict[str, Any]:
+    """GET {base_url}/key (бесплатный): usage, limit, limit_remaining.
+
+    Только эти три поля: в ответе есть ещё метка с частью ключа.
+    """
+    parsed = _request(f"{base_url.rstrip('/')}/key", key, None, timeout)
+    data = parsed.get("data", parsed)
+    out: dict[str, Any] = {}
+    for name in ("usage", "limit", "limit_remaining"):
+        value = data.get(name) if isinstance(data, dict) else None
+        # NaN не проходит сравнение; остаток бывает отрицательным.
+        ok = (isinstance(value, int | float) and not isinstance(value, bool)
+              and -1e12 < value < 1e12)
+        out[name] = value if ok else None
+    if out["usage"] is None:
+        raise OrError(0, "в ответе /key нет usage")
+    return out
 
 
 @dataclass

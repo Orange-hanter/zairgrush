@@ -196,7 +196,7 @@ class TestReview(ReviewCase):
         agents = self.agents((402, {}, {}))
         with self.assertRaises(Exception) as cm:
             agents.review(dict(TASK), "OK", 1)
-        self.assertEqual(type(cm.exception).__name__, "BudgetExhaustedError")
+        self.assertEqual(type(cm.exception).__name__, "CreditExhaustedError")
 
     def test_other_http_error_does_not_wait_for_quota(self):
         bad = (400, {"error": {"message": "context limit reached"}}, {})

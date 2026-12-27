@@ -47,6 +47,9 @@ KIND_RU = {
     "verification_inconclusive": "проверки не дали результата",
     "integrity_violation": "нарушение доверия", "task_crashed": "авария",
     "budget_exhausted": "бюджет исчерпан", "baseline_red": "красный baseline",
+    "openrouter_key": "ключ OpenRouter",
+    "spend_reconciled": "сверка расхода",
+    "cost_unknown": "цена вызова неизвестна",
     "review_failed": "ревью не состоялось",
     "review_budget_exhausted": "ревьюер обрублен по бюджету",
     "plan_applied": "план применён", "plan_failed": "планирование не удалось",
@@ -310,13 +313,34 @@ def _budget_exhausted(r: dict[str, Any]) -> tuple[str, set[str]]:
     # Запись бывает двух форм: стоп ПЕРЕД задачей (stopped_before) и стоп
     # ПОСРЕДИ задачи (round). Фраза называет только то, что в записи есть.
     text = f"бюджет прогона исчерпан: ${r.get('spent')} из ${r.get('budget')}"
+    if r.get("why") == "openrouter_credit":
+        text = (f"кредит OpenRouter исчерпан (по журналу потрачено "
+                f"${r.get('spent')})")
     if r.get("stopped_before"):
         text += f", остановлено перед задачей {r.get('stopped_before')}"
     elif r.get("round") is not None:
         text += f" посреди задачи (раунд {r.get('round')})"
     if r.get("stash"):
         text += f"; работа сохранена: {r['stash']}"
-    return text, {"spent", "budget", "stopped_before", "round", "stash"}
+    return text, {"spent", "budget", "stopped_before", "round", "stash", "why"}
+
+
+def _openrouter_key(r: dict[str, Any]) -> tuple[str, set[str]]:
+    text = (f"ключ OpenRouter: израсходовано ${r.get('usage')}, лимит "
+            f"{r.get('limit')}, остаток {r.get('limit_remaining')}")
+    return text, {"usage", "limit", "limit_remaining"}
+
+
+def _spend_reconciled(r: dict[str, Any]) -> tuple[str, set[str]]:
+    journal, drift = r.get("journal"), r.get("drift")
+    text = (f"сверка расхода: журнал ${journal}, ключ ${r.get('key')}, "
+            f"разница ${drift}")
+    # Порог: больше $0.05 и больше 20 % от счётчика петли.
+    if (isinstance(journal, int | float) and isinstance(drift, int | float)
+            and abs(drift) > max(0.05, 0.2 * journal)):
+        text = (f"ВНИМАНИЕ, расход расходится — {text} (ключ, которым "
+                f"пользуется что-то ещё, даст ложное расхождение)")
+    return text, {"journal", "key", "drift"}
 
 
 def _quota_wait(r: dict[str, Any]) -> tuple[str, set[str]]:
@@ -487,6 +511,12 @@ NARRATORS: dict[str, Narrator] = {
     "review_failed": _review_failed,
     "review_budget_exhausted": _review_budget,
     "budget_exhausted": _budget_exhausted,
+    "openrouter_key": _openrouter_key,
+    "spend_reconciled": _spend_reconciled,
+    "cost_unknown": lambda r: (
+        (f"цена вызова неизвестна ({_s(r.get('phase'))}): в бюджет идёт "
+         f"потолок вызова {r.get('cap')}"),
+        {"phase", "cap"}),
     "quota_wait": _quota_wait,
     "quota_pause": _quota_pause,
     "verification": _verification,

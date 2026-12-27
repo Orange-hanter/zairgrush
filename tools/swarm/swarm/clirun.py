@@ -15,6 +15,10 @@ if _HERE not in sys.path:
 
 import cli  # noqa: E402
 import pair  # noqa: E402 — плоский модуль стенда, сам cli не импортирует
+
+# Не load_mod: вторая копия дала бы ролям исключения бюджета, которых
+# except петли не узнаёт, и стоп по деньгам стал бы «аварией».
+import spending  # noqa: E402
 from cliexplain import _prefix  # noqa: E402
 
 # Коды возврата `run`/`go` — машинный контракт для скрипта поверх петли.
@@ -81,9 +85,11 @@ def _engine_preflight(cfg: dict[str, Any]) -> bool:
     # роняло бы каждый вызов роли по отдельности, посреди работы, вместо
     # одного отказа на старте.
     try:
-        cli.load_mod("spending").mode(cfg)
+        spending.mode(cfg)
     except ValueError as e:
         print(f"режим траты не выбран: {e}", file=sys.stderr)
+        return False
+    if not _caps_preflight(cfg):
         return False
     # gate_command — то же правило «отказ до первой задачи»: строкой или
     # пустым списком он падает FileNotFoundError посреди работы и выглядит
@@ -177,6 +183,78 @@ def _engine_preflight(cfg: dict[str, Any]) -> bool:
     return True
 
 
+def _caps_preflight(cfg: dict[str, Any], label: str = "") -> bool:
+    missing = spending.openrouter_preflight(cfg)
+    if missing:
+        print(f"{label}роли на OpenRouter без потолков не стартуют — задайте "
+              f"в swarm.toml: {', '.join(missing)}", file=sys.stderr)
+    return not missing
+
+
+def _key_info(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """GET /key; None — не вышло, прогон это не останавливает (fail-open)."""
+    orconfig = cli.load_mod("orconfig")
+    try:
+        info: dict[str, Any] = cli.load_mod("orclient").key_info(
+            orconfig.key_url(cfg), orconfig.api_key(cfg))
+    except Exception as e:  # noqa: BLE001 — граница деградации
+        cli.log.warning("ключ OpenRouter не проверен", exc_info=True)
+        cli.ui(f"ВНИМАНИЕ: ключ OpenRouter не проверен: {str(e)[:300]}")
+        return None
+    return info
+
+
+def _openrouter_start(
+    st: Any, cfg: dict[str, Any]
+) -> tuple[float | None, int] | None:
+    """(usage ключа на старте, смещение метрик) или None — старт запрещён."""
+    path = st.metrics_path
+    offset = path.stat().st_size if path.exists() else 0
+    if not any(spending.openrouter_roles(cfg)):
+        return None, offset
+    info = _key_info(cfg)
+    if info is None:
+        return None, offset
+    st.log("openrouter_key", **info)
+    budget = spending.run_budget(cfg)
+    remaining = info["limit_remaining"]
+    if remaining is not None and budget is not None:
+        left = round(budget - st.total_spend(), 2)
+        if remaining < left:
+            print(f"остаток ключа OpenRouter ${remaining} меньше остатка "
+                  f"бюджета прогона ${left} — старт отменён", file=sys.stderr)
+            return None
+    if info["limit"] is None:
+        cli.ui("ВНИМАНИЕ: ключ без лимита: предел только счётчик петли")
+    return info["usage"], offset
+
+
+def _openrouter_reconcile(
+    st: Any, cfg: dict[str, Any], started: tuple[float | None, int]
+) -> None:
+    """Расход ключа за прогон против суммы cost_usd его вызовов."""
+    usage_before, offset = started
+    if usage_before is None:
+        return
+    info = _key_info(cfg)
+    if info is None:
+        return
+    journal = 0.0
+    path = st.metrics_path
+    for line in path.read_bytes()[offset:].splitlines() if path.exists() else []:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(row, dict)
+                and row.get("engine") in ("opencode", "openrouter")
+                and isinstance(row.get("cost_usd"), int | float)):
+            journal += row["cost_usd"]
+    spent = info["usage"] - usage_before
+    st.log("spend_reconciled", journal=round(journal, 4), key=round(spent, 4),
+           drift=round(spent - journal, 4))
+
+
 def cmd_go(args: argparse.Namespace) -> int:
     """От А до Я: рой сам декомпозирует цель и сам её исполняет.
 
@@ -192,6 +270,9 @@ def cmd_go(args: argparse.Namespace) -> int:
         return 2
     st = cli.state_mod.SwarmState(args.root)
     if not _preflight(st, getattr(args, "force", False)):
+        return 2
+    started = _openrouter_start(st, cfg)
+    if started is None:
         return 2
 
     data = st.load_tasks()
@@ -235,7 +316,6 @@ def cmd_go(args: argparse.Namespace) -> int:
     # потолков обязан назвать себя вслух. Тихое «без ограничений» — это
     # то, как получают неожиданный счёт, и владелец имеет право узнать о
     # политике денег до старта, а не из счёта провайдера.
-    spending = cli.load_mod("spending")
     print(spending.headline(cfg, st.total_spend()) + "\n")
 
     out, board_url = _board_open(args.root, cfg)
@@ -244,7 +324,10 @@ def cmd_go(args: argparse.Namespace) -> int:
     with cli.state_mod.SwarmState(args.root) as locked:
         agents = cli.load_mod("agents").Agents(locked, cfg)
         loop = cli.loop_mod.Loop(locked, cfg, agents, ui=cli.ui)
-        results = loop.run(limit=args.limit)
+        try:
+            results = loop.run(limit=args.limit)
+        finally:
+            _openrouter_reconcile(locked, cfg, started)
 
     board_mod = cli.load_mod("board")
     out, board = board_mod.build(args.root)
@@ -423,11 +506,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             ok, _tail = cli.loop_mod.Loop(st, cfg, None).gate(ready[0])
             print(f"  baseline gate: {'зелёный' if ok else 'КРАСНЫЙ'}")
             return 0
+        started = _openrouter_start(st, cfg)
+        if started is None:
+            return 2
         out, board_url = _board_open(args.root, cfg)
         cli.ui(f"доска: {board_url}" if board_url else f"доска: file://{out.resolve()}")
         agents = cli.load_mod("agents").Agents(st, cfg)
         loop = cli.loop_mod.Loop(st, cfg, agents, ui=cli.ui)
-        results = loop.run(limit=args.limit)
+        try:
+            results = loop.run(limit=args.limit)
+        finally:
+            _openrouter_reconcile(st, cfg, started)
         _print_results(results)
     _board_close()
     return _run_verdict(results)
@@ -442,9 +531,11 @@ def _pair_preflight(cfg: dict[str, Any], label: str) -> bool:
     арме A не имеет права молча отправить замер не тому движку.
     """
     try:
-        cli.load_mod("spending").mode(cfg)
+        spending.mode(cfg)
     except ValueError as e:
         print(f"арм {label}: режим траты не выбран: {e}", file=sys.stderr)
+        return False
+    if not _caps_preflight(cfg, f"арм {label}: "):
         return False
     gate_cmd = cfg.get("gate_command")
     if gate_cmd is not None and not (
