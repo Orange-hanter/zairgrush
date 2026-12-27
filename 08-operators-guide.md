@@ -2,7 +2,7 @@
 title: "ZeusLogic — Рой агентов: руководство оператора"
 type: guide
 status: draft
-version: 0.42
+version: 0.43
 created: 2026-08-09
 updated: 2026-12-28
 related:
@@ -1435,6 +1435,13 @@ swarm --root . impact <symbol>      # кто зовёт символ перед 
 §1 — оно не формальность.
 
 ## Журнал изменений
+
+### v0.43 (2026-12-28)
+
+- «Реестр находок и доводка по мелочам» в §3: `.swarm/findings/<задача>.jsonl`,
+  команда `swarm findings`, открытые находки в `report` и на доске; `approve`
+  при открытой `major` не закрывает задачу; ключи `minor_fix_rounds` (0) и
+  `minor_fix_min_confidence` (0.7) (RSF-011).
 
 ### v0.42 (2026-12-28)
 
