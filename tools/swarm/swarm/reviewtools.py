@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from functools import cache
 from typing import Any
@@ -22,7 +23,8 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-import orclient  # noqa: E402 — каталог добавлен строкой выше
+import boundarynote  # noqa: E402 — каталог добавлен строкой выше
+import orclient  # noqa: E402
 import pathsafe  # noqa: E402
 import verify  # noqa: E402
 
@@ -54,9 +56,44 @@ CLOSED_PATHSPECS = tuple(
 
 
 def denied(parts: tuple[str, ...]) -> bool:
-    """Закрытое имя в любом месте пути. Регистр не в счёт (ФС macOS)."""
-    return any(fnmatch.fnmatchcase(part.lower(), name)
-               for part in parts for name in CLOSED)
+    """Закрытое имя в любом месте пути. Регистр и формы Unicode не в счёт:
+    ФС macOS открывает `.ſwarm` как `.swarm`."""
+    return any(fnmatch.fnmatchcase(
+        unicodedata.normalize("NFKC", part).casefold(), name)
+        for part in parts for name in CLOSED)
+
+
+def close_files(diff: str) -> str:
+    """Дифф для внешнего API: у закрытых файлов вместо содержимого пометка.
+
+    Пометка, а не пропуск: ревьюер обязан видеть, что файл изменён.
+    """
+    out = []
+    for section in re.split(r"(?m)^(?=diff --git )", diff):
+        head = section.partition("\n")[0]
+        # Заголовок целиком — ради прежнего имени: у переименованного .env
+        # diff_files называет только новое.
+        parts = [tuple(re.split(r'[\s/"]+', head))] + [
+            pathlib.PurePath(n).parts for n in boundarynote.diff_files(section)]
+        if any(denied(p) for p in parts):
+            out.append(head + "\n[closed file: changed, "
+                       "content withheld from the external API]\n")
+        else:
+            out.append(section)
+    return "".join(out)
+
+
+def refuse_request(request: Any) -> str | None:
+    """Проверки исполнением, закрытые для сторонней модели."""
+    if not isinstance(request, dict):
+        return None
+    if request.get("kind") == "python":
+        return "код от внешней модели не исполняется; назови тест (unittest)"
+    path = str(request.get("arg") or "").partition(":")[2]
+    if request.get("kind") == "git_show" and denied(
+            pathlib.PurePath(path.strip()).parts):
+        return "файл закрыт для чтения"
+    return None
 
 
 class Refused(Exception):  # noqa: N818 — это ответ инструмента, а не авария

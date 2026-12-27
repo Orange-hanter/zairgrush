@@ -170,6 +170,8 @@ def write_tests(
     # движок чужой роли.
     engine, model = engines.resolve(agents.config)
     kind = engines.run_kind(engine)
+    if kind == "opencode":
+        raise engines.EngineError("роль тестировщика не поддерживает движок opencode")
     text = prompt(task, goal, targets, suite)
     schema = ""
     if kind == "claude":

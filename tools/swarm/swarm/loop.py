@@ -41,6 +41,7 @@ import pyindex  # noqa: E402
 import spending  # noqa: E402
 import tester as tester_mod  # noqa: E402
 import unclear as unclear_mod  # noqa: E402
+import vocab  # noqa: E402
 from gitops import (  # noqa: E402
     _apply_patch as _git_apply_patch,
     declared_state_sha as _git_declared_state_sha,
@@ -54,6 +55,7 @@ from reviewcycle import (  # noqa: E402
     _implement_with_quota_wait as _rc_implement_with_quota_wait,
     _review_with_quota_wait as _rc_review_with_quota_wait,
     _reviewers_disagreed as _rc_reviewers_disagreed,
+    red_gate_streak,
 )
 from verdicts import (  # noqa: E402,F401
     ASK_USER,
@@ -522,9 +524,10 @@ class Loop:
         scope_failures: list[list[str]] | None = None,
         sig_failures: list[list[str]] | None = None,
         exec_failures: list[dict[str, Any]] | None = None,
+        gate_red: list[dict[str, Any]] | None = None,
     ) -> str:
         return _rc_diagnose(
-            outcome, history, scope_failures, sig_failures, exec_failures
+            outcome, history, scope_failures, sig_failures, exec_failures, gate_red
         )
 
     def _escalate_futile(
@@ -665,7 +668,8 @@ class Loop:
 
         ok, tail = self.gate(task)
         if not ok:
-            self.state.log("baseline_red", task=tid, output=tail)
+            self.state.log("baseline_red", task=tid, output=tail,
+                           **vocab.lane_field(tail))
             self.state.set_status(tid, "blocked", reason="baseline_red")
             self.ui("    baseline красный — задача не запускается")
             return "blocked"
@@ -926,7 +930,8 @@ class Loop:
                 # report показывали пустоту, и разбор «почему сгорели
                 # раунды» шёл через метрики вручную (пилот, k3ad).
                 self.state.log(
-                    "gate_failed", task=tid, round=iteration, tail=(tail or "")[-300:]
+                    "gate_failed", task=tid, round=iteration, tail=(tail or "")[-300:],
+                    **vocab.lane_field(tail)
                 )
                 # Гейт — механическое суждение о РЕАЛЬНОЙ работе: попытка
                 # состоялась и провалилась. Раунд потрачен честно.
@@ -1376,6 +1381,7 @@ class Loop:
             scope_failures=scope_failures,
             sig_failures=sig_failures,
             exec_failures=exec_failures,
+            gate_red=red_gate_streak(self.state, tid),
         )
         qid = self.state.ask(
             tid,

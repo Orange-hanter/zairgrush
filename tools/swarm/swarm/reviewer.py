@@ -26,6 +26,7 @@ import parsing as parsing_mod  # noqa: E402
 import pathsafe  # noqa: E402
 import promptbuilder  # noqa: E402
 import reviewbackend  # noqa: E402
+import reviewtools  # noqa: E402
 import spending  # noqa: E402
 import triage as triage_mod  # noqa: E402
 from agents_types import AgentsLike  # noqa: E402
@@ -318,6 +319,10 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
     # правилом, что confirm_model/confirm_effort в _tuning: обычный
     # проход о ней не знает, иначе A/B по флагу меряет не то.
     lens = str(agents.config.get("confirm_lens", "")) if confirming else ""
+    engine = orconfig.engine_for(agents.config, role, confirming)
+    if engine == "openrouter":
+        # Из полного диффа: свёртка могла бы вынести имя файла из секции.
+        diff = parsing_mod.condense_diff(reviewtools.close_files(raw_diff))
     rules_part, task_part, tail_part = promptbuilder.review_prompt_parts(
         task, gate_tail, diff,
         want_verification=(verify_results is None
@@ -334,7 +339,6 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
                              usedforsecurity=False).hexdigest()[:12]
     task_sha = hashlib.sha1(task_part.encode(),
                             usedforsecurity=False).hexdigest()[:12]
-    engine = orconfig.engine_for(agents.config, role, confirming)
     # Роли audit и arbiter без своих ключей падают обратно на review_*.
     prefix = role if agents.config.get(f"{role}_model") else "review"
     model, effort = promptbuilder.tuning_choice(agents, prefix, confirming)
@@ -516,7 +520,10 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         except OSError:
             log.exception("состояние дерева до проверок не определено")
             before = None
-        results = vf.run_requests(requests, agents.state.root)
+        results = vf.run_requests(
+            requests, agents.state.root,
+            refuse=(reviewtools.refuse_request if engine == "openrouter"
+                    else None))
         # Сравниваем ДО и ПОСЛЕ: список изменённых файлов сам по себе
         # всегда содержит работу исполнителя и ничего не говорит о том,
         # напортили ли проверки.

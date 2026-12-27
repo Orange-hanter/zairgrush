@@ -191,6 +191,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             True,
         ),
         ("git", ["git", "--version"], "обязателен", True),
+        ("opencode", ["opencode", "--version"], exec_hint, engine == "opencode"),
     ):
         exe = shutil.which(name)
         if not exe:
@@ -207,6 +208,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
             continue
         _probe_version(checks, name, probe, exe, needed, launch_red=True)
+        if name == "opencode" and needed and eng_mod is not None:
+            try:
+                eng_mod.check_opencode_version()
+            except ValueError as e:
+                checks.append((False, "версия opencode", str(e)))
 
     # zcode часто не в PATH: доктор зовёт бандл ZCode.app через zcode_cmd,
     # а не which("zcode"). Иначе стенд с установленным клиентом получал бы
@@ -449,6 +455,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         )
         print(f"[ПРОБЛ] gate: {gate_cmd!r} — нужен СПИСОК аргументов")
+    lanes = cfg.get("gate_lanes") or []
+    for lane in lanes:
+        scope = ("всегда" if lane.get("when") == "always"
+                 else ", ".join(lane["paths"]))
+        print(f"[  ok ] лейн {lane['name']} ({scope}): {' '.join(lane['command'])}")
+    if not any(lane.get("when") == "always" for lane in lanes):
+        print('[ПРЕД] нет лейна с when = "always": гейт не запускает приложение')
     st = cli.state_mod.SwarmState(root)
     print(f"[  ok ] состояние: {st.dir}")
     # Политика денег — то, о чём спрашивают доктора чаще всего постфактум
@@ -636,6 +649,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         task_body = op.get("task") or {}
         print(f"  {op['op']:6} {op['id']}  {task_body.get('title', '')[:60]}")
         print(f"         reason: {op['reason'][:150]}")
+        for line in planner.dropped_lines(task_body):
+            print(f"         {line}")
         # Спутники границы — совет, а не запрет (§3.1.1). На PILOT-1 семь
         # споров из семи были признаны: граница ставилась неверно, и
         # каждый спор стоил раунда плюс ожидания человека. Здесь это

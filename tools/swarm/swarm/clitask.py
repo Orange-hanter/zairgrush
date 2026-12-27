@@ -141,6 +141,8 @@ def cmd_task(args: argparse.Namespace) -> int:
                 "acceptance": args.acceptance}]
         if args.milestone:
             new[0]["milestone"] = args.milestone
+        if args.source_ref:
+            new[0]["source_ref"] = args.source_ref
     else:  # split
         src = by_id.get(args.id)
         if src is None:
@@ -150,6 +152,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                 f"задача {args.id} в работе у петли — расщеплять её "
                 "из-под оркестратора нельзя")
         used = set(by_id)
+        planner = cli.load_mod("planner")
         new = []
         for p in args.part:
             tid = _new_id(p, used)
@@ -161,6 +164,14 @@ def cmd_task(args: argparse.Namespace) -> int:
                         "paths": args.path or list(src.get("paths") or []),
                         "acceptance": (args.acceptance
                                        or list(src.get("acceptance") or []))})
+            if src.get("source_ref"):
+                new[-1]["source_ref"] = src["source_ref"]
+            # Пункт, возвращённый через --acceptance, больше не отброшен.
+            kept = {planner.norm_item(a) for a in new[-1]["acceptance"]}
+            dropped = [d for d in src.get("dropped_acceptance") or []
+                       if planner.norm_item(d.get("text")) not in kept]
+            if dropped:
+                new[-1]["dropped_acceptance"] = dropped
         if len(new) < 2:
             raise cli.state_mod.StateError(
                 "расщепление в одну часть — не расщепление (--part дважды+)")

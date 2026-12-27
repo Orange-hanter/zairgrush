@@ -230,6 +230,35 @@ class TestReview(ReviewCase):
         self.assertEqual((body["model"], body["reasoning"]),
                          (OTHER, {"effort": "low"}))
 
+    def test_closed_file_in_the_diff_is_named_but_not_sent(self):
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / ".env").write_text("PRIVATE_MARK=1\n")
+        agents = self.agents(submit())
+        agents.review(dict(TASK), "OK", 1)
+        sent = json.dumps(self.fake.bodies)
+        self.assertNotIn("PRIVATE_MARK", sent)
+        self.assertIn("sub/.env", sent)
+        self.assertIn("closed file", sent)
+        self.assertIn("return 2", sent)
+
+    def test_external_model_gets_no_code_execution(self):
+        mark = self.root / "ran"
+        asked = {**VERDICT, "verification_requests": [
+            {"kind": "python", "arg": f"open({str(mark)!r}, 'w')", "why": "x"},
+            {"kind": "git_show", "arg": "HEAD:.env", "why": "x"},
+            {"kind": "git_show", "arg": "HEAD:mod.py", "why": "x"}]}
+        (self.root / ".env").write_text("PRIVATE_MARK=1\n")
+        self.git("add", "-f", ".env")
+        self.git("commit", "-qm", "env")
+        agents = self.agents(submit(asked), submit(), verification="always")
+        agents.review(dict(TASK), "OK", 1)
+        self.assertEqual(len(self.fake.bodies), 2)
+        self.assertFalse(mark.exists())
+        sent = json.dumps(self.fake.bodies[1], ensure_ascii=False)
+        self.assertNotIn("PRIVATE_MARK", sent)
+        self.assertIn("не исполняется", sent)
+        self.assertIn("return 1", sent)
+
     def test_key_never_reaches_files_or_prompt(self):
         escaped = "".join(f"\\u{ord(c):04x}" for c in KEY)
         (self.root / "mod.py").write_text(f"KEY = '{KEY}'\n")
@@ -277,6 +306,20 @@ class TestTools(RepoCase):
             with self.subTest(listed=path):
                 self.assertTrue(
                     self.call["list_dir"]({"path": path}).startswith("отказ"))
+
+    def test_unicode_twin_of_a_closed_name_is_closed(self):
+        for name in (".\u017fwarm", ".\uff45nv", ".GIT"):
+            self.assertTrue(self.tools.denied((name, "x")), name)
+
+    def test_renamed_closed_file_stays_closed(self):
+        diff = ("diff --git a/.env b/plain.txt\nsimilarity index 60%\n"
+                "rename from .env\nrename to plain.txt\n--- a/.env\n"
+                "+++ b/plain.txt\n@@ -1 +1 @@\n-PRIVATE_MARK=1\n+x\n"
+                "diff --git a/mod.py b/mod.py\n--- a/mod.py\n+++ b/mod.py\n"
+                "@@ -1 +1 @@\n-a\n+b\n")
+        got = self.tools.close_files(diff)
+        self.assertNotIn("PRIVATE_MARK", got)
+        self.assertIn("+b\n", got)
 
     def test_outside_is_named_as_outside(self):
         for path in ("../outside.txt", "out", "up/outside.txt"):
