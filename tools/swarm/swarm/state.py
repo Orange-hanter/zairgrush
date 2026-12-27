@@ -454,6 +454,22 @@ class SwarmState:
                     "-uall")
         return [entry[3:] for entry in out if entry[3:]]
 
+    def stash_shas(self) -> list[str]:
+        """SHA записей `git stash list`, новые первыми."""
+        return self.git("stash", "list", "--format=%H").stdout.split()
+
+    def find_stash(self, label: object) -> str | None:
+        """SHA самого нового стэша с темой `label`; номер `stash@{n}` сдвигается."""
+        if not isinstance(label, str) or not label:
+            return None
+        out = self.git("stash", "list", "--format=%H%x09%gs").stdout
+        for line in out.splitlines():
+            sha, _, subject = line.partition("\t")
+            # Перед меткой git дописывает «On <ветка>: ».
+            if subject.partition(": ")[2] == label:
+                return sha
+        return None
+
     def diff_base(self) -> str:
         """С чем сравнивать работу агента: HEAD, а до первого коммита —
         пустое дерево."""
@@ -614,7 +630,8 @@ class SwarmState:
         return qid
 
     def answer(self, qid: str, text: str,
-               add_paths: list[str] | None = None) -> str | None:
+               add_paths: list[str] | None = None,
+               resume_stash: str | None = None) -> str | None:
         """Ответ человека: вопрос закрывается, задача возвращается в работу.
 
         `add_paths` расширяет границы задачи. Это не удобство, а
@@ -625,10 +642,11 @@ class SwarmState:
         подряд правки `_utils.py` откатывались, задача исчерпала раунды).
         """
         with self.mutate():
-            return self._answer_locked(qid, text, add_paths)
+            return self._answer_locked(qid, text, add_paths, resume_stash)
 
     def _answer_locked(self, qid: str, text: str,
-                       add_paths: list[str] | None) -> str | None:
+                       add_paths: list[str] | None,
+                       resume_stash: str | None) -> str | None:
         questions = {q["qid"]: q for q in self.questions()}
         if qid not in questions:
             raise StateError(f"вопрос {qid!r} не найден")
@@ -652,6 +670,8 @@ class SwarmState:
                 # Ответ уходит в handoff следующей итерации, и решения
                 # НАКАПЛИВАЮТСЯ — см. record_decision().
                 record_decision(t, text)
+                if resume_stash:
+                    t["resume_stash"] = resume_stash
                 if not closed:
                     t["status"] = "pending"
                     t.pop("reason", None)
