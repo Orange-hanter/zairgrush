@@ -151,6 +151,32 @@ class TestLedger(Case):
         self.assertEqual(update([], [], 6, "d3")["B"], "fixed")
         self.assertEqual(update([finding("  b ")], [], 5, "d4")["  b "], "open")
 
+    def test_every_diff_of_a_finding_is_remembered(self):
+        import findings as ledger
+
+        rows = []
+
+        def update(sha, *found, suppressed=()):
+            nonlocal rows
+            rows = ledger.update(
+                self.state, dict(TASK), rows,
+                {"verdict": "request_changes", "findings": list(found)},
+                list(suppressed), 1, sha, False, "m")
+            return rows[0]["status"], rows[0]["severity"]
+
+        blocker = finding("дыра", severity="blocker")
+        major = finding("дыра", severity="major")
+        self.assertEqual(update("d1", blocker), ("open", "blocker"))
+        self.assertEqual(update("d1", major), ("open", "blocker"))
+        self.assertEqual(update("d1", suppressed=[major]), ("open", "blocker"))
+        self.assertEqual(update("d2", major), ("open", "major"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+        self.assertEqual(update("d3"), ("fixed", "blocker"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+        self.assertEqual(update("d4", suppressed=[major]), ("waived", "major"))
+        self.assertEqual(update("d4"), ("waived", "major"))
+        self.assertEqual(update("d1"), ("open", "blocker"))
+
     def test_hostile_id_and_broken_line(self):
         import findings as ledger
 

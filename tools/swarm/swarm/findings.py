@@ -32,6 +32,18 @@ def fid(finding: dict[str, Any]) -> str:
                         ).hexdigest()[:10]
 
 
+def _rank(severity: Any) -> int:
+    return {"blocker": 3, "major": 2, None: 0}.get(severity, 1)
+
+
+def _diffs(row: dict[str, Any]) -> dict[str, Any]:
+    """Отпечатки диффов, на которых находку назвали, с худшей тяжестью."""
+    value = row.get("diffs")
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(v, str)}
+
+
 def _rel(task_id: Any) -> str:
     name = pathsafe.safe_filename(task_id)
     if name != str(task_id):
@@ -88,8 +100,8 @@ def update(state: Any, task: dict[str, Any], known: list[dict[str, Any]],
     rows = {r["fid"]: dict(r) for r in known}
     seen: set[str] = set()
     raw = verdict.get("findings")
-    for status, found in (("waived", suppressed),
-                          ("open", raw if isinstance(raw, list) else [])):
+    for group, found in (("waived", suppressed),
+                         ("open", raw if isinstance(raw, list) else [])):
         for f in found:
             if not isinstance(f, dict):
                 continue
@@ -97,30 +109,31 @@ def update(state: Any, task: dict[str, Any], known: list[dict[str, Any]],
             seen.add(key)
             row = rows.setdefault(key, {"fid": key, "task": task["id"],
                                         "round": round_no})
-            severity = f.get("severity")
-            if (row.get("status") in OPEN and row.get("diff_sha") == diff_sha
-                    and row.get("severity") in SERIOUS
-                    and severity not in SERIOUS):
-                # Код тот же: смягчение — мнение, а не исправление.
-                f = {**f, "severity": row["severity"]}  # noqa: PLW2901
+            # Код тот же — смягчение тяжести есть мнение, а не исправление.
+            diffs = _diffs(row)
+            severity = max(diffs.get(diff_sha), f.get("severity"), key=_rank)
             row.update(
-                {k: f.get(k) for k in ("severity", "category", "file", "line",
-                                       "issue", "suggestion", "confidence")},
-                model=model, status=status, closed_round=None,
-                diff_sha=diff_sha)
+                {k: f.get(k) for k in ("category", "file", "line", "issue",
+                                       "suggestion", "confidence")},
+                # blocker политикой не снимается (verdicts.apply_policies).
+                status="open" if severity == "blocker" else group,
+                severity=severity, model=model, closed_round=None,
+                diffs={**diffs, diff_sha: severity})
             if isinstance(f.get("intent"), bool):
                 row["intent"] = f["intent"]
-    # Откат вернул код, на котором находка стояла: она снова открыта.
     for key, row in rows.items():
-        if (key not in seen and row.get("status") == "fixed"
-                and row.get("diff_sha") == diff_sha):
-            row.update(status="open", closed_round=None)
-    # Тот же дифф или подтверждение — разброс ревьюера, а не исправление.
-    if not confirming and verdict.get("verdict") != "blocked":
-        for key, row in rows.items():
-            if (key not in seen and row.get("status") in OPEN
-                    and row.get("diff_sha") != diff_sha):
-                row.update(status="fixed", closed_round=round_no)
+        if key in seen:
+            continue
+        diffs = _diffs(row)
+        if diff_sha in diffs:
+            # Находка стоит на этом коде: молчание ревьюера её не закрывает,
+            # а откат к нему возвращает закрытую и прежнюю тяжесть.
+            if row.get("status") != "waived" or diffs[diff_sha] == "blocker":
+                row.update(status="open", closed_round=None,
+                           severity=diffs[diff_sha])
+        elif (row.get("status") in OPEN and not confirming
+                and verdict.get("verdict") != "blocked"):
+            row.update(status="fixed", closed_round=round_no)
     if rows:
         _write(state, task["id"], list(rows.values()))
     return list(rows.values())
