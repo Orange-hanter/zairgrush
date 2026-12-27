@@ -501,8 +501,25 @@ def opencode_env(
         "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
         "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
         "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        # Иначе читаются ~/.opencode и навыки оператора из домашнего каталога.
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
+        "OPENCODE_TEST_HOME": xdg_dir,
         "OPENROUTER_API_KEY": key,
     }
+
+
+def opencode_seed(xdg_dir: str) -> None:
+    """Каталог конфига, в котором «пакет плагинов уже установлен».
+
+    В каждый каталог конфига OpenCode ставит `@opencode-ai/plugin` из npm
+    внутри своего процесса. На пустом XDG установка занимала основной поток
+    и память до потолка времени, и задача не заканчивалась. Выключателя нет;
+    установка пропускается, если есть node_modules и запись в lock-файле.
+    """
+    root = pathlib.Path(xdg_dir, "opencode")
+    (root / "node_modules").mkdir(parents=True, exist_ok=True)
+    (root / "package-lock.json").write_text(json.dumps({"packages": {
+        "": {"dependencies": {"@opencode-ai/plugin": "*"}}}}))
 
 
 def opencode_version(env: Mapping[str, str] | None = None) -> str:
