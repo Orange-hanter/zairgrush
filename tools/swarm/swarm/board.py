@@ -424,7 +424,7 @@ def _run_facts(
         e for e in (_epoch(r.get("ts")) for r in journal + metrics) if e is not None
     ]
     stamps += [s["t0"] for s in segs]
-    last_row = next((r for r in reversed(journal + metrics) if r.get("run_id")), {})
+    last_row: dict[str, Any] = next((r for r in reversed(journal + metrics) if r.get("run_id")), {})
     live = st.is_running()
     now = st.current_phase()
     return {

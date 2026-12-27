@@ -17,7 +17,7 @@ cd tools/swarm && ./check.sh   # линт → типы → тесты, в это
 ```
 
 Инструменты — в `tools/swarm/.venv` (создаётся `uv venv .venv && uv pip
-install --python .venv ruff mypy`). Отдельно от гейта: мутационный аудит
+install --python .venv -r requirements-dev.txt`). Отдельно от гейта: мутационный аудит
 `python3 tools/swarm/mutate.py` и `.venv/bin/mypy` strict для нового кода.
 
 ## ZCode в этом проекте

@@ -288,7 +288,7 @@ def _diag(root: pathlib.Path) -> None:
     try:
         import obs  # noqa: PLC0415 — тяжёлый импорт только на пути поломки
 
-        obs.setup(swarm_dir)
+        obs.setup(swarm_dir, console=False)
         obs.get_logger("clitab").exception("автодополнение упало")
     except Exception:  # noqa: BLE001 — вторая поломка на пути первой: молчим
         return

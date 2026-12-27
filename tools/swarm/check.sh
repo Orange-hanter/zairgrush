@@ -18,7 +18,7 @@ PY="$VENV/bin/python3"
 
 if [[ ! -x "$RUFF" || ! -x "$MYPY" || ! -x "$PY" ]]; then
     echo "нет инструментов проверки в $VENV" >&2
-    echo "создать: uv venv $VENV && uv pip install --python $VENV ruff mypy pytest" >&2
+    echo "создать: uv venv $VENV && uv pip install --python $VENV -r $PWD/requirements-dev.txt" >&2
     exit 3
 fi
 
@@ -35,6 +35,6 @@ echo "== тесты =="
 find . -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
 # Именно "$PY", а не системный python3: у системного нет pytest, и гейт,
 # запущенный из свежей оболочки без активированного venv, падал на этом шаге.
-PYTHONDONTWRITEBYTECODE=1 "$PY" -B -m pytest -q
+PYTHONDONTWRITEBYTECODE=1 "$PY" -B -m pytest -q -n auto
 
 echo "== всё зелёное =="
