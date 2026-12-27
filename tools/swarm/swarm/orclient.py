@@ -9,7 +9,6 @@
 import contextlib
 import http.client
 import json
-import math
 import pathlib
 import sys
 import time
@@ -90,13 +89,17 @@ def _read(resp: Any, deadline: float, limit: int = MAX_RESPONSE_BYTES) -> bytes:
     return b"".join(chunks)
 
 
-def _error_text(detail: str, key: str) -> str:
-    """Тело отказа: разобрать, вычистить и только потом обрезать."""
-    # Не JSON — вычищается как текст.
-    with contextlib.suppress(ValueError, RecursionError):
-        detail = json.dumps(strip_key(json.loads(detail), key),
-                            ensure_ascii=False)
-    return redact(detail, key)[:300]
+def _error_text(detail: bytes, reason: str, key: str) -> str:
+    """Тело отказа: разобрать, вычистить и только потом обрезать.
+
+    Неразобранное тело (обрезанное, HTML) не цитируется: в нём
+    экранированный ключ текстовой заменой не найти.
+    """
+    try:
+        parsed = strip_key(json.loads(detail), key)
+    except (ValueError, RecursionError):
+        return redact(reason, key)[:300]
+    return redact(json.dumps(parsed, ensure_ascii=False), key)[:300]
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -123,11 +126,10 @@ def chat(base_url: str, key: str, body: dict[str, Any],
                 raise OrError(0, "ответ больше допустимого")
             parsed = json.loads(data)
     except urllib.error.HTTPError as e:
-        try:
-            detail = _read(e, deadline, 4000)[:4000].decode("utf-8", "replace")
-        except (OrError, OSError, http.client.HTTPException):
-            detail = str(e.reason)
-        raise OrError(e.code, _error_text(detail, key),
+        detail = b""
+        with contextlib.suppress(OrError, OSError, http.client.HTTPException):
+            detail = _read(e, deadline, 4000)[:4000]
+        raise OrError(e.code, _error_text(detail, str(e.reason), key),
                       _retry_after(e.headers.get("Retry-After"))) from None
     except (OSError, http.client.HTTPException) as e:
         raise OrError(0, redact(f"{type(e).__name__}: {e}", key)[:300]) from None
@@ -163,34 +165,45 @@ class ToolRun:
     error: OrError | None = None
 
 
-def _count(value: Any) -> int:
-    return value if isinstance(value, int) else 0
+def _number(value: Any, kinds: type | tuple[type, ...]) -> bool:
+    """Конечное неотрицательное число от провайдера. NaN не проходит ни одно
+    сравнение, bool — тоже int, а 10**400 роняет арифметику."""
+    if isinstance(value, bool) or not isinstance(value, kinds):
+        return False
+    number: Any = value
+    return bool(0 <= number <= 1e9)
+
+
+def _counts(usage: dict[str, Any]) -> tuple[int, int, int] | None:
+    """(вход без кэша, выход, чтение кэша) или None, если счётчики негодны."""
+    prompt: Any = usage.get("prompt_tokens")
+    completion: Any = usage.get("completion_tokens")
+    details = usage.get("prompt_tokens_details")
+    cached: Any = details.get("cached_tokens") if isinstance(details, dict) else None
+    cached = 0 if cached is None else cached
+    if not (_number(prompt, int) and _number(completion, int)
+            and _number(cached, int) and prompt > 0 and cached <= prompt):
+        return None
+    return prompt - cached, completion, cached
 
 
 def _account(run: ToolRun, usage: Any, chars: int, max_tokens: int,
              estimate: Estimate) -> None:
-    """Учесть ход. Без usage.cost пишется оценка: ноль отключал бы потолок."""
+    """Учесть ход. Без годной usage.cost пишется оценка: ноль отключал бы
+    потолок."""
     usage = usage if isinstance(usage, dict) else {}
-    details = usage.get("prompt_tokens_details")
-    cached = _count(details.get("cached_tokens")
-                    if isinstance(details, dict) else None)
-    prompt = usage.get("prompt_tokens")
-    completion = usage.get("completion_tokens")
-    fresh = max(_count(prompt) - cached, 0)
-    run.usage["input_tokens"] += fresh
-    run.usage["output_tokens"] += _count(completion)
-    run.usage["cache_read_input_tokens"] += cached
+    counts = _counts(usage)
+    if counts is not None:
+        run.usage["input_tokens"] += counts[0]
+        run.usage["output_tokens"] += counts[1]
+        run.usage["cache_read_input_tokens"] += counts[2]
     cost = usage.get("cost")
-    if (isinstance(cost, int | float) and not isinstance(cost, bool)
-            and math.isfinite(cost) and cost >= 0):
+    if _number(cost, (int, float)):
         run.cost_usd += cost
         return
     run.cost_unknown = True
-    if isinstance(prompt, int) and isinstance(completion, int):
-        run.cost_usd += estimate(fresh, completion, cached)
-    else:
-        # Счётчиков нет: 3 символа на токен на входе, потолок на выходе.
-        run.cost_usd += estimate(chars // 3, max_tokens, 0)
+    # Без счётчиков: 3 символа на токен на входе, потолок на выходе.
+    run.cost_usd += estimate(*(counts or (chars // 3, max_tokens, 0)))
 
 
 def _arguments(call: dict[str, Any], key: str) -> Any:

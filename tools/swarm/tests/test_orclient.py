@@ -213,6 +213,38 @@ class TestClient(unittest.TestCase):
         self.assertGreaterEqual(run.cost_usd, 1000 * 1000 / 1e6 + 0.2)
         self.assertEqual((run.stop, len(fake.bodies)), ("max_cost", 1))
 
+    def test_bad_usage_numbers_go_to_the_conservative_estimate(self):
+        def usage(prompt=100, completion=10, cached=0, **cost):
+            return {"prompt_tokens": prompt, "completion_tokens": completion,
+                    "prompt_tokens_details": {"cached_tokens": cached}, **cost}
+
+        nan, inf = float("nan"), float("inf")
+        for bad in (usage(cost=nan), usage(cost=inf), usage(cost=-1),
+                    usage(cost=True), usage(cost=10**400),
+                    usage(prompt=0, completion=0), usage(prompt=-5),
+                    usage(completion=-100000), usage(prompt=True),
+                    usage(cached=101), usage(cached=-1), usage(prompt=10**400),
+                    usage(prompt=nan)):
+            with self.subTest(usage=str(bad)[:120]):
+                answer = reply(("echo", {}))
+                # Негодны и счётчики: цена берётся по размеру и max_tokens.
+                if "cost" in bad:
+                    bad["prompt_tokens"] = None
+                answer["usage"] = bad
+                fake = self.serve(answer, reply(("submit", {})))
+                run = self.loop(fake, system="s" * 3000, max_cost=0.5)
+                self.assertGreaterEqual(run.cost_usd, 1.2)
+                self.assertEqual((run.stop, run.cost_unknown, len(fake.bodies)),
+                                 ("max_cost", True, 1))
+                self.assertEqual(set(run.usage.values()), {0})
+
+    def test_cut_error_body_is_not_quoted(self):
+        body = f'{{"error": {{"message": "{ESCAPED} {"x" * 5000}"}}}}'.encode()
+        fake = self.serve((401, body, {}))
+        with self.assertRaises(or_.OrError) as cm:
+            or_.chat(fake.url, KEY, {}, 10)
+        self.assertEqual(str(cm.exception), "HTTP 401: Unauthorized")
+
     def test_slow_error_body_does_not_hold_the_call(self):
         fake = self.serve((500, {"error": {"message": "x" * 40}}, {}, 0.1))
         started = time.monotonic()

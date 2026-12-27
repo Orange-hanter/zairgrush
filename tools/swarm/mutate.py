@@ -714,8 +714,8 @@ MUTATIONS = [
     # --- ревью через OpenRouter (FAC-002) ---
     ("openrouter: ход без usage.cost снова бесплатен",
      "swarm/orclient.py",
-     "    run.cost_unknown = True\n    if isinstance(prompt, int)",
-     "    run.cost_unknown = True\n    return\n    if isinstance(prompt, int)",
+     "    run.cost_unknown = True\n    # Без счётчиков",
+     "    run.cost_unknown = True\n    return\n    # Без счётчиков",
      "test_orclient"),
 ]
 
