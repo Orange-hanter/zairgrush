@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenRouter: настройки (FAC-002). Ни одного запроса наружу."""
+"""OpenRouter: настройки и клиент (FAC-002). Ни одного запроса наружу."""
 import importlib.util
 import os
 import pathlib
@@ -8,8 +8,11 @@ import unittest
 from unittest import mock
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent / "swarm"
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+for _dir in (ROOT_DIR, pathlib.Path(__file__).resolve().parent):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
+
+from fake_openrouter import FakeOpenRouter, reply  # noqa: E402
 
 
 def _load(name):
@@ -22,6 +25,7 @@ def _load(name):
 
 engines = _load("engines")
 oc = _load("orconfig")
+or_ = _load("orclient")
 
 SLUG = "vendor/model-1"
 
@@ -103,6 +107,116 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(spec.max_tokens, 16000)
         self.assertAlmostEqual(
             oc.cost(spec, 1_000_000, 2_000_000, 4_000_000), 1.0 + 4.0 + 2.0)
+
+
+KEY = "testkey-0123456789abcdef"
+
+
+class TestClient(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def serve(self, *queue):
+        fake = FakeOpenRouter(*queue)
+        self.addCleanup(fake.close)
+        return fake
+
+    def loop(self, fake, **over):
+        kwargs = {"base_url": fake.url, "key": KEY, "model": SLUG,
+                  "provider": {"order": ["host"]}, "reasoning": None,
+                  "max_tokens": 100, "system": "s", "user": "u", "tools": [],
+                  "handlers": {"echo": lambda a: str(a.get("x"))},
+                  "submit_tool": "submit", "max_turns": 5, "max_cost": None,
+                  "timeout": 30, "on_event": lambda _e: None}
+        kwargs.update(over)
+        return or_.run_tools(**kwargs)
+
+    def test_history_keeps_assistant_message_whole(self):
+        first = reply(("echo", {"x": 1}), ("echo", {"x": 2}),
+                      reasoning_details=[{"type": "r", "data": "xyz"}])
+        fake = self.serve(first, reply(("submit", {"ok": 1})))
+        run = self.loop(fake)
+        history = fake.bodies[1]["messages"]
+        self.assertEqual(history[2], first["choices"][0]["message"])
+        self.assertEqual(
+            [(m["role"], m["tool_call_id"], m["content"]) for m in history[3:]],
+            [("tool", "call-0-echo", "1"), ("tool", "call-1-echo", "2")])
+        self.assertEqual((run.stop, run.result, run.turns),
+                         ("submitted", {"ok": 1}, 2))
+        self.assertAlmostEqual(run.cost_usd, 0.02)
+        self.assertEqual(run.usage, {"input_tokens": 120, "output_tokens": 20,
+                                     "cache_read_input_tokens": 80})
+
+    def test_every_body_asks_for_usage_and_provider(self):
+        fake = self.serve(reply(("echo", {})), reply(("submit", {})))
+        self.loop(fake, reasoning={"effort": "low"})
+        for body in fake.bodies:
+            self.assertEqual(body["provider"], {"order": ["host"]})
+            self.assertEqual(body["usage"], {"include": True})
+            self.assertEqual(body["reasoning"], {"effort": "low"})
+            self.assertNotIn("tool_choice", body)
+
+    def test_text_answer_gets_one_forced_request(self):
+        fake = self.serve(reply(content="ок"), reply(content="всё равно текст"))
+        run = self.loop(fake)
+        self.assertEqual(run.stop, "no_submit")
+        self.assertEqual(len(fake.bodies), 2)
+        self.assertEqual(fake.bodies[1]["tool_choice"]["function"]["name"],
+                         "submit")
+
+    def test_last_turn_is_forced(self):
+        fake = self.serve(reply(("echo", {})), reply(("echo", {})))
+        run = self.loop(fake, max_turns=2)
+        self.assertEqual(run.stop, "max_turns")
+        self.assertNotIn("tool_choice", fake.bodies[0])
+        self.assertIn("tool_choice", fake.bodies[1])
+
+    def test_max_cost_stops_before_the_next_request(self):
+        fake = self.serve(reply(("echo", {}), cost=0.5),
+                          reply(("submit", {})))
+        run = self.loop(fake, max_cost=0.5)
+        self.assertEqual(run.stop, "max_cost")
+        self.assertEqual(len(fake.bodies), 1)
+
+    def test_missing_cost_marks_it_unknown(self):
+        fake = self.serve(reply(("echo", {}), cost=0.25),
+                          reply(("submit", {}), cost=None))
+        run = self.loop(fake)
+        self.assertEqual((run.cost_usd, run.cost_unknown), (0.25, True))
+
+    def test_error_keeps_paid_turns(self):
+        fake = self.serve(reply(("echo", {})), (429, {}, {"Retry-After": "7"}))
+        run = self.loop(fake)
+        self.assertEqual((run.stop, run.error.status, run.error.retry_after),
+                         ("error", 429, 7.0))
+        self.assertAlmostEqual(run.cost_usd, 0.01)
+
+    def test_key_is_never_in_an_error(self):
+        echo = {"error": {"message": f"bad key {KEY} " + "x" * 400}}
+        for queued in ((401, echo, {}), echo):
+            with self.subTest(queued=type(queued).__name__):
+                fake = self.serve(queued)
+                with self.assertRaises(or_.OrError) as cm:
+                    or_.chat(fake.url, KEY, {}, 10)
+                self.assertNotIn(KEY[:12], str(cm.exception))
+                self.assertIsNone(cm.exception.__cause__)
+
+    def test_redirect_does_not_carry_the_key(self):
+        other = self.serve()
+        fake = self.serve((302, {}, {"Location": other.url}))
+        with self.assertRaises(or_.OrError) as cm:
+            or_.chat(fake.url, KEY, {}, 10)
+        self.assertEqual(cm.exception.status, 302)
+        self.assertEqual(other.headers, [])
+
+    def test_refused_connection_is_status_zero(self):
+        fake = FakeOpenRouter()
+        fake.close()
+        with self.assertRaises(or_.OrError) as cm:
+            or_.chat(fake.url, KEY, {}, 5)
+        self.assertEqual(cm.exception.status, 0)
 
 
 if __name__ == "__main__":
