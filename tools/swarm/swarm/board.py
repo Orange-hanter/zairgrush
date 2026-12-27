@@ -353,7 +353,9 @@ def _timeline(metrics: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             or vocab.lane_label(m.get("lane"))),
             }
         )
-    return sorted(segs, key=lambda s: (s["t0"], s["t1"]))
+    # `ts` секундный: внутри секунды порядок знает только журнал, а он
+    # пишется по концу фазы. Начало как ключ меняло короткие фазы местами.
+    return sorted(segs, key=lambda s: s["t1"])
 
 
 def _totals(
