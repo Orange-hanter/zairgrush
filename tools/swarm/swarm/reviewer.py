@@ -227,6 +227,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
            confirming: bool = False,
            retry_note: str = "",
            diff: str | None = None,
+           fallback: str | None = None,
            role: str = "review") -> dict[str, Any] | None:
     # Голый `git diff` не показывает созданные файлы: ревьюер получал
     # пустоту и мог одобрить её, а `git add -A` вносил непроверенное
@@ -358,6 +359,26 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         # маршрута, а не лотереи. Вердикт остаётся полным контрактом.
         model, effort = triage_arm
         agents.last_tuning = {"model": model, "effort": effort}
+    if fallback:
+        model = fallback
+        agents.last_tuning = {"model": model, "effort": effort}
+    # Запасная модель: не у запасной же и не у пакетного ревью.
+    spare = str(agents.config.get("review_fallback_model") or "")
+    if fallback or batch_diff is not None or spare == str(model or ""):
+        spare = ""
+
+    def again(attempt: int, to: str | None = None,
+              note: str = "") -> dict[str, Any] | None:
+        return review(agents, task, gate_tail, iteration, attempt=attempt,
+                      verify_results=verify_results, confirming=confirming,
+                      role=role, retry_note=note, diff=batch_diff, fallback=to)
+
+    def use_spare(why: str) -> dict[str, Any] | None:
+        agents.state.log("review_fallback", task=task["id"], round=iteration,
+                         to=spare, why=why, **{"from": str(model or "")})
+        # attempt=3: свои имена файлов и без повтора.
+        return again(3, spare)
+
     # Страж потолка прогона ДО диспетча: ревьюер — самый дорогой вызов
     # хода, и до стража он уходил даже с уже пробитым бюджетом.
     spending.guard(agents.config, agents.state, "review",
@@ -424,12 +445,17 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
                 agents.state.total_spend(),
                 spending.run_budget(agents.config) or 0.0, "review")
         if call.failure == "auth":
+            if spare:
+                return use_spare("auth")
             # Словарь диагнозов читает loop; строка своя у этого backend.
             # Текст провайдера называет фильтр, убравший все хосты.
             agents.loop_mod.REVIEW_DIAGNOSIS["auth"] = (
                 f"{AUTH_DIAGNOSIS}. Ответ провайдера: {call.message}")
             agents.last_review_failure = "auth"
             return None
+        if call.failure == "network" and spare:
+            spending.guard(agents.config, agents.state, "review")
+            return again(2) if attempt == 1 else use_spare("network")
         raise agents.loop_mod.QuotaExceededError(call.message)
     # Только claude: у openrouter отказ уже разобран по коду HTTP, а слово
     # «limit» в тексте ошибки 400 зациклило бы ожидание квоты.
@@ -439,6 +465,9 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
             agents.state.metric(task=task["id"], phase="review",
                               quota_wait=True, provider_message=quota,
                               failure="quota")
+            # 403 без работы — и квота, и закрытая модель: запасная различит.
+            if spare and agents.loop_mod.auth_error(env):
+                return use_spare("auth")
             raise agents.loop_mod.QuotaExceededError(quota)
     verdict: dict[str, Any] | None = call.verdict
     cost = call.cost_usd
@@ -490,6 +519,16 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
                        round=iteration, attempt=attempt, cost_usd=cost,
                        limit=agents.config.get("review_budget_usd", 1.0))
         return None
+    lost = failure if failure in ("safeguard", "network", "timeout",
+                                  "auth") else None
+    if spare and lost and (lost == "auth" or attempt > 1):
+        return use_spare(lost)
+    if lost == "auth":
+        agents.loop_mod.REVIEW_DIAGNOSIS["auth"] = (
+            f"модель недоступна: {model or 'сессионная'}. Ответ провайдера: "
+            f"{str((env or {}).get('result'))[:200]}")
+        agents.last_review_failure = "auth"
+        return None
     if not valid and attempt == 1:
         # Повтор с ТОЙ ЖЕ причиной, что назвал отказ: прежде он уходил
         # с байт-в-байт прежним промптом, и модель второй раз угадывала,
@@ -497,10 +536,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         # (`analysis: "Test"`), а три — вердиктом, сложенным в одно поле.
         problem = agents.loop_mod.verdict_problem(verdict, ids) if verdict is not None \
             else "структурный вывод не заполнен: полей вердикта нет вовсе"
-        return review(agents, task, gate_tail, iteration, attempt=2,
-                           verify_results=verify_results,
-                           confirming=confirming, role=role,
-                           retry_note=str(problem), diff=batch_diff)
+        return again(2, fallback, str(problem))
     if not valid or verdict is None:
         # Диагноз — причина, а не факт: «убит по тишине» и «ответ не
         # прошёл схему» лечатся по-разному, и оператору отдаётся то,
@@ -508,6 +544,8 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         # no_report), а не общий ярлык.
         agents.last_review_failure = (call.run_reason
                                     if call.run_reason != "done" else "invalid")
+        if fallback and lost in ("safeguard", "network"):
+            agents.last_review_failure = lost
         return None
     agents.last_review_failure = None
     # Второй вызов с результатами — ровно один раунд на итерацию
@@ -555,7 +593,7 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         confirmed = review(agents, task, gate_tail, iteration,
                                 verify_results=vf.format_results(results),
                                 confirming=confirming, diff=batch_diff,
-                                role=role)
+                                role=role, fallback=fallback)
         # Верификация — УЛУЧШЕНИЕ вердикта, а не условие его силы. Если
         # второй проход не удался (бюджет, квота, невалидный ответ),
         # возвращаем первый — он был полноценным и за него уплачено.

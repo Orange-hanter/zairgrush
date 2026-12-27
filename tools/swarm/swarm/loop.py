@@ -36,6 +36,7 @@ import closecheck  # noqa: E402
 import duel  # noqa: E402
 import engines  # noqa: E402 — константы движков/плеч, кругов импорта нет
 import gitops  # noqa: E402
+import ladder  # noqa: E402
 import memory as memory_mod  # noqa: E402
 import obs  # noqa: E402
 import pathsafe  # noqa: E402
@@ -80,6 +81,7 @@ from verdicts import (  # noqa: E402,F401
     ExecutorUnavailableError,
     QuotaExceededError,
     apply_policies,
+    auth_error,
     classify_findings,
     decide,
     parse_quota_reset,
@@ -98,6 +100,7 @@ __all__ = [
     "EscalationError",
     "ExecutorUnavailableError",
     "QuotaExceededError",
+    "auth_error",
     "provider_failure",
     "quota_error",
 ]
@@ -135,6 +138,15 @@ REVIEW_DIAGNOSIS = {
         "процесс ревьюера завершился с ошибкой до вердикта. Смотри "
         ".swarm/log/*-review-stream.jsonl"
     ),
+    # Ниже — только когда отказала и запасная модель (review_fallback_model).
+    "safeguard": (
+        "фильтр провайдера (safeguard) отклонил ревью и на основной, и на "
+        "запасной модели; вердикта нет, работа исполнителя цела"
+    ),
+    "network": (
+        "провайдер не ответил ни на основной, ни на запасной модели; "
+        "вердикта нет, работа исполнителя цела"
+    ),
     "no_report": (
         "поток ревьюера кончился без финального result-события — вердикт "
         "снять не с чего. Смотри .swarm/log/*-review-stream.jsonl"
@@ -166,6 +178,8 @@ class Loop:
         self.gate_green: str | None = None
         self.gate_green_tail = ""
         self.live_board = bool(config.get("live_board", False))
+        # Конфиги петли и агентов до ступени исполнителя; None — ступени нет.
+        self._ladder_base: tuple[dict[str, Any], dict[str, Any]] | None = None
         # Пакеты, уже смотренные в этом прогоне (§5.8): майлстоун + состав.
         self._batch_tried: set[tuple[str, tuple[str, ...]]] = set()
 
@@ -374,7 +388,8 @@ class Loop:
         # Исполнитель волен трогать и игнорируемые файлы, которых не видит
         # отпечаток дерева: зелёный гейт до него — уже не справка.
         self.gate_green = None
-        plan = duel.plan(self.config, task["id"])
+        # Дуэль на ступени не играется: конфиг плеча перебил бы её модель.
+        plan = None if self._ladder_base else duel.plan(self.config, task["id"])
         if plan is None:
             return _rc_implement_with_quota_wait(self, task, feedback, iteration)
         return self._duel_implement(plan, task, feedback, iteration)
@@ -636,6 +651,9 @@ class Loop:
                     task, e.spent, e.budget,
                     credit=isinstance(e, spending.CreditExhaustedError))
             finally:
+                if self._ladder_base is not None:
+                    self.config, self.agents.config = self._ladder_base
+                    self._ladder_base = None
                 # Любой выход из задачи, а не только проверка перед ревью:
                 # гейт, спор или авария до неё не доходят.
                 self._check_git_settings(task["id"], started=True)
@@ -796,8 +814,55 @@ class Loop:
             if paths:
                 sig_file = self.state.root / paths[0]
                 sig_baseline = pyindex.file_signatures(sig_file)
-        while productive < self.max_iter + confirm_rounds:
-            if len(futile) >= max_futile:
+        used_rungs = 0
+        due: str | None = None  # эскалация, вместо которой берётся ступень
+        limit = self.max_iter
+        mark = 0  # с какого раунда history принадлежит нынешнему исполнителю
+        judged = feedback  # feedback последнего суждения о работе
+        while True:
+            exhausted = productive >= limit + confirm_rounds
+            why = ladder.should_escalate(
+                due or (ESCALATE_MAX if exhausted else None),
+                exec_failures,
+                futile,
+                max_futile,
+            )
+            rung = ladder.next_rung(self.config, used_rungs) if why else None
+            if rung:
+                exp = self.config.get("experiments")
+                skeleton = isinstance(exp, dict) and exp.get("skeleton")
+                engine, model = engines.resolve(
+                    self.config, task if skeleton else None
+                )
+                self.state.log(
+                    "executor_escalated",
+                    task=tid,
+                    to=rung,
+                    why=why,
+                    round=iteration,
+                    **{"from": f"{engine}:{model}"},
+                )
+                self.ui(f"    ступень исполнителя: {rung} ({why})")
+                if self._ladder_base is None:
+                    self._ladder_base = (self.config, self.agents.config)
+                self.config = {**self.config, "executor_model": rung}
+                self.agents.config = {**self.agents.config, "executor_model": rung}
+                # Поле задачи не должно перебивать ступень.
+                task = {k: v for k, v in task.items() if k != "executor_model"}
+                used_rungs += 1
+                limit = productive + ladder.rounds(self.config) - confirm_rounds
+                due, mark, instant_crashes = None, len(history), 0
+                futile, exec_failures = [], []
+                best = dict.fromkeys(best)
+                feedback = {**(judged or {}), **(human or {})}
+                note = ("previous executor did not converge; the working tree "
+                        "holds its last attempt")
+                feedback["note"] = "; ".join(
+                    filter(None, [note, feedback.get("note")])
+                )
+            elif exhausted:
+                break
+            elif len(futile) >= max_futile:
                 # Бесплодные раунды исчерпаны. Это НЕ «раунды исправлений
                 # кончились»: до исправлений дело не дошло ни разу, и
                 # эскалация обязана называть то, обо что раунды сгорели.
@@ -974,7 +1039,7 @@ class Loop:
                 # Гейт — механическое суждение о РЕАЛЬНОЙ работе: попытка
                 # состоялась и провалилась. Раунд потрачен честно.
                 productive += 1
-                feedback = {"note": "gate провален", "tests": tail}
+                feedback = judged = {"note": "gate провален", "tests": tail}
                 continue
 
             violations = self.integrity_check()
@@ -1201,8 +1266,8 @@ class Loop:
             outcome, code = decide(
                 productive,
                 verdict,
-                history,
-                max_rounds=self.max_iter + confirm_rounds,
+                history[mark:],
+                max_rounds=limit + confirm_rounds,
                 confirmations=self.config.get("confirmations", 2),
                 diff_sha=work_sha,
                 confirming=was_confirmation,
@@ -1371,38 +1436,43 @@ class Loop:
                 return "ask_user"
 
             if outcome in (ESCALATE_MAX, ESCALATE_NONCONV):
-                stash = self.cleanup(task, outcome.replace("_", "-"))
-                # Все три вида улик, а не только история вердиктов: без них
-                # эскалация посреди цикла знала меньше, чем эскалация по
-                # выходу из него, и выдавала догадку там, где рядом лежал
-                # механический факт.
-                diagnosis = self._diagnose(
-                    outcome,
-                    history,
-                    scope_failures=scope_failures,
-                    sig_failures=sig_failures,
-                    exec_failures=exec_failures,
-                )
-                qid = self.state.ask(
-                    tid,
-                    outcome,
-                    diagnosis,
-                    stash=stash,
-                    round=iteration,
-                    history=history,
-                )
-                self.state.set_status(
-                    tid,
-                    "blocked",
-                    reason=outcome,
-                    stash=stash,
-                    iterations=iteration,
-                    exit_code=code,
-                    diagnosis=diagnosis,
-                    question_id=qid,
-                )
-                self.ui(f"    эскалация [{qid}]: {diagnosis}")
-                return "blocked"
+                if verdict["verdict"] == "request_changes" and ladder.next_rung(
+                    self.config, used_rungs
+                ):
+                    due = outcome
+                else:
+                    stash = self.cleanup(task, outcome.replace("_", "-"))
+                    # Все три вида улик, а не только история вердиктов: без них
+                    # эскалация посреди цикла знала меньше, чем эскалация по
+                    # выходу из него, и выдавала догадку там, где рядом лежал
+                    # механический факт.
+                    diagnosis = self._diagnose(
+                        outcome,
+                        history,
+                        scope_failures=scope_failures,
+                        sig_failures=sig_failures,
+                        exec_failures=exec_failures,
+                    )
+                    qid = self.state.ask(
+                        tid,
+                        outcome,
+                        diagnosis,
+                        stash=stash,
+                        round=iteration,
+                        history=history,
+                    )
+                    self.state.set_status(
+                        tid,
+                        "blocked",
+                        reason=outcome,
+                        stash=stash,
+                        iterations=iteration,
+                        exit_code=code,
+                        diagnosis=diagnosis,
+                        question_id=qid,
+                    )
+                    self.ui(f"    эскалация [{qid}]: {diagnosis}")
+                    return "blocked"
 
             if rolled_back_to is None:
                 feedback = {"findings": mechanical or findings}
@@ -1423,6 +1493,7 @@ class Loop:
                 }
             if human:
                 feedback.update(human)
+            judged = feedback
             self.ui(
                 f"    request_changes ({len(findings)} замечаний, "
                 f"механических {len(mechanical)})"
@@ -1441,12 +1512,13 @@ class Loop:
             exec_failures=exec_failures,
             gate_red=red_gate_streak(self.state, tid),
         )
+        spent_rounds = iteration if self._ladder_base else self.max_iter
         qid = self.state.ask(
             tid,
             ESCALATE_MAX,
             diagnosis,
             stash=stash,
-            round=self.max_iter,
+            round=spent_rounds,
             history=history,
         )
         self.state.set_status(
@@ -1454,7 +1526,7 @@ class Loop:
             "blocked",
             reason="max_iterations",
             stash=stash,
-            iterations=self.max_iter,
+            iterations=spent_rounds,
             exit_code=EXIT_ESCALATE,
             diagnosis=diagnosis,
             question_id=qid,
