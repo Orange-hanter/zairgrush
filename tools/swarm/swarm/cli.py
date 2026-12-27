@@ -65,6 +65,7 @@ KNOWN_CONFIG_KEYS = frozenset(
         "confirmations",
         "gate_timeout",
         "gate_reuse",
+        "gate_lanes",
         "silence_timeout",
         "wall_clock_cap",
         "executor_model",
@@ -204,6 +205,12 @@ def load_config(root: str | pathlib.Path) -> dict[str, Any]:
                     f"если это настройка петли, проверь имя",
                     file=sys.stderr,
                 )
+            if "gate_lanes" in parsed:
+                # Отказ, а не предупреждение: кривой лейн — это проверка,
+                # которую оператор считает включённой.
+                error = load_mod("gitops").lanes_error(parsed["gate_lanes"])
+                if error:
+                    raise state_mod.StateError(f"{path}: {error}")
             for key in ("review_arm_pool", "confirm_arm_pool"):
                 bad = _bad_arms(parsed.get(key))
                 if bad:
