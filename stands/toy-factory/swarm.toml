@@ -1,0 +1,41 @@
+# Дымовой стенд фабрики (17-code-factory-plan.md §6): одна задача, два
+# платных вызова OpenRouter на раунд, ожидаемая цена меньше $0.05.
+
+gate_command = ["python3", "-m", "unittest", "-q"]
+max_iterations = 2
+spending = "capped"
+total_budget_usd = 0.5
+executor_budget_usd = 0.10
+review_budget_usd = 0.10
+
+executor_engine = "opencode"
+executor_model = "deepseek/deepseek-v4.1-flash-1214"
+opencode_steps = 20
+
+# Ревью через OpenRouter — FAC-002.
+review_engine = "openrouter"
+review_model = "mistralai/mistral-5-flash"
+confirm_model = "moonshotai/kimi-k3.1-pro"
+review_fallback_model = "z-ai/glm-5.3-flash"
+
+[openrouter]
+code = "allow"               # здесь игрушечный код; на приватном решает владелец
+data_collection = "deny"
+zdr = false
+
+[openrouter.models."deepseek/deepseek-v4.1-flash-1214"]
+# Свой endpoint `deepseek` при data_collection = "deny" отвечает 404.
+order = ["doubleword/fp8"]
+price = [0.05, 0.30, 0.002]  # $ за 1 млн: вход, выход, чтение кэша
+
+[openrouter.models."mistralai/mistral-5-flash"]
+order = ["mistral/zdr"]
+price = [0.105, 0.30, 0.0125]
+
+[openrouter.models."moonshotai/kimi-k3.1-pro"]
+order = ["morph/fp8"]
+price = [1.088, 7.074, 0.135]
+
+[openrouter.models."z-ai/glm-5.3-flash"]
+order = ["digitalocean"]     # endpoint z-ai не принимает принудительный tool_choice
+price = [0.0975, 0.325, 0.0195]

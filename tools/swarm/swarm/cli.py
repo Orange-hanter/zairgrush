@@ -71,6 +71,8 @@ KNOWN_CONFIG_KEYS = frozenset(
         "executor_model",
         "executor_engine",
         "executor_effort",
+        "opencode_steps",
+        "openrouter",
         "executor_budget_usd",
         "review_budget_usd",
         "verification",
@@ -159,7 +161,7 @@ DOC_CONTEXT_MODES = frozenset({"off", "executor", "reviewer", "all"})
 # «плечо A» замера оказалось бы плечом B. Список продублирован строкой,
 # а не импортом: cli грузится раньше плоских модулей петли, а расхождение
 # двух списков ловится тестом.
-EXECUTOR_ENGINES = frozenset({"kimi", "claude", "ollama", "zcode"})
+EXECUTOR_ENGINES = frozenset({"kimi", "claude", "ollama", "zcode", "opencode"})
 
 
 def _bad_arms(pool: Any) -> list[str]:

@@ -1,0 +1,42 @@
+# Стенд toy-factory
+
+Живой дымовой прогон фабрики на игрушечном репозитории: исполнитель —
+движок `opencode` (FAC-001), ревью — через OpenRouter (FAC-002). До
+слияния обеих задач не запускать. Прогон платный.
+
+Нужны: OpenCode 1.x в `PATH`, ключ в `OPENROUTER_API_KEY` (отдельный ключ с
+лимитом $0.5).
+
+```sh
+ZRG=/path/to/zairgrush
+TOY=$(mktemp -d)/toy && mkdir -p "$TOY" && cd "$TOY"
+git init -q
+printf 'def add(a, b):\n    return a + b\n' > calc.py
+cat > test_calc.py <<'PY'
+import unittest
+
+from calc import add
+
+
+class T(unittest.TestCase):
+    def test_add(self):
+        self.assertEqual(add(1, 2), 3)
+PY
+printf '__pycache__/\n.swarm/\nswarm.toml\n' > .gitignore
+git add -A && git commit -qm init
+cp "$ZRG"/stands/toy-factory/swarm.toml .
+
+"$ZRG"/tools/swarm/swarm-cli --root "$TOY" task add "Добавить mul(a, b) в calc.py" \
+  --path calc.py --path test_calc.py \
+  --acceptance "mul(3, 4) == 12, есть тест в test_calc.py"
+"$ZRG"/tools/swarm/swarm-cli --root "$TOY" doctor
+"$ZRG"/tools/swarm/swarm-cli --root "$TOY" run --limit 1
+```
+
+Проверить после прогона:
+
+- `.swarm/metrics.jsonl`: у строки `phase = "implement"` есть `cost_usd` и нет
+  `cost_unknown`;
+- расход ключа на openrouter.ai совпадает с суммой `cost_usd` по порядку
+  величины;
+- в журнале активности OpenRouter только модели из `swarm.toml`.

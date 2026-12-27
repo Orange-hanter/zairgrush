@@ -2,7 +2,7 @@
 title: "ZeusLogic — Рой агентов: руководство оператора"
 type: guide
 status: draft
-version: 0.35
+version: 0.36
 created: 2026-08-09
 updated: 2026-12-27
 related:
@@ -133,7 +133,7 @@ Tab дополняет команды, флаги и значения `choices`,
 Теперь движок называется в `swarm.toml`:
 
 ```toml
-executor_engine = "claude"   # kimi (умолчание) | claude | ollama | zcode
+executor_engine = "claude"   # kimi (умолчание) | claude | ollama | zcode | opencode
 executor_model  = "sonnet"
 ```
 (про `zcode` — отдельный блок ниже; здесь речь о движке `claude`)
@@ -278,7 +278,7 @@ plan_timeout = 900       # секунд на один вызов планиро�
 # ("claude:sonnet", "zcode:glm-5.3") старше ключа и нужен, когда движок
 # задаётся на ОТДЕЛЬНУЮ задачу в плане, а не на весь прогон.
 # У zcode хвост модели в метрике есть, на argv его нет (CLI 0.16).
-executor_engine = "claude"     # kimi | claude | ollama | zcode
+executor_engine = "claude"     # kimi | claude | ollama | zcode | opencode
 executor_model = "sonnet"
 executor_effort = "medium"     # только для claude; не задан — сессионный
 executor_budget_usd = 2.0      # только для claude; потолок на ОДИН вызов
@@ -1253,6 +1253,14 @@ swarm --root . impact <symbol>      # кто зовёт символ перед 
 §1 — оно не формальность.
 
 ## Журнал изменений
+
+### v0.36 (2026-12-27)
+
+- Пятый движок исполнителя `opencode` (FAC-001): OpenCode 1.x поверх
+  OpenRouter. Конфиг — `stands/toy-factory/swarm.toml`; без
+  `openrouter.code = "allow"` движок отказывает до запуска. 401/402/403 и
+  404 «No endpoints found» останавливают прогон, задача остаётся `pending`;
+  429/5xx — обычное ожидание квоты.
 
 ### v0.35 (2026-12-27)
 

@@ -4,10 +4,13 @@ agents.py: функции получают объект Agents первым ар
 """
 
 import ast
+import contextlib
 import json
 import pathlib
 import sys
+import tempfile
 import time
+from collections.abc import Callable, Iterator
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -36,6 +39,7 @@ def outcome(
     task: dict[str, Any],
     iteration: int,
     result: Any,
+    model: str = "",
 ) -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
     """Разбор конверта по классу исполнения — единый dispatch исхода.
 
@@ -53,6 +57,8 @@ def outcome(
         return claude_outcome(agents, task, iteration, result)
     if kind == "zcode":
         return zcode_outcome(result)
+    if kind == "opencode":
+        return opencode_outcome(agents, task, iteration, result, model)
     if kind == "kimi":
         return result.report, result.reason, {}
     raise engines.EngineError(f"исход класса исполнения {kind!r} не разобран")
@@ -104,7 +110,8 @@ def implement(
     # Промпт не едет в argv: ARG_MAX ограничивает командную строку, а
     # промпт с диффом задачи эту границу уже пробивал (NXT-006). Канал —
     # свойство движка: stdin у claude, временный файл у kimi и zcode.
-    with engines.prompt_delivery(engine, prompt) as dlv:
+    with (opencode_call(agents, kind, model) as (start_kw, collect_kw),
+          engines.prompt_delivery(engine, prompt) as dlv):
         cmd = engines.executor_argv(
             engine, model, dlv, agents.config, schema, cwd=work
         )
@@ -112,8 +119,9 @@ def implement(
         # появится только после (state.phase).
         with agents.state.phase("implement", task["id"], iter=iteration,
                                 engine=engine, model=model or None):
-            run = drv.start(cmd, parser=parser, stdin_text=dlv.stdin)
-            result = run.collect(extract)
+            run = drv.start(cmd, parser=parser, stdin_text=dlv.stdin,
+                            **start_kw)
+            result = run.collect(extract, **collect_kw)
     # Метка плеча в имени файла. Без неё оба исполнителя дуэли писали бы
     # сырьё в ОДИН путь из двух потоков: поток теневого плеча затирал бы
     # поток живого, и разбираться потом было бы не по чему — ровно та
@@ -137,7 +145,8 @@ def implement(
     else:
         raw = agents.state.dir / raw_rel
         raw.write_text(run.raw_stream(), encoding="utf-8")
-    report, reason, facts = outcome(kind, agents, task, iteration, result)
+    report, reason, facts = outcome(kind, agents, task, iteration, result,
+                                    model)
     # Плечо в метрике: без него теневой вызов дуэли неотличим от живого,
     # и `total_spend()` показывает одну сумму, в которой ЗАМЕР и РАБОТА
     # смешаны. Деньги в бюджет входят и там и там — они настоящие, — но
@@ -248,6 +257,139 @@ def zcode_outcome(result: Any) -> tuple[dict[str, Any] | None, str, dict[str, An
     if report is None and reason == "done":
         reason = "no_report"
     return report, reason, facts
+
+
+def opencode_cost(tokens: dict[str, int], price: list[float]) -> float:
+    """$ по прайсу закреплённого провайдера: поле cost у OpenCode равно нулю
+    для модели, объявленной в конфиге. Запись кэша — по цене входа."""
+    into, out, cached = price
+    return ((tokens["input"] + tokens["cache_write"]) * into
+            + (tokens["output"] + tokens["reasoning"]) * out
+            + tokens["cache_read"] * cached) / 1e6
+
+
+def opencode_stop(
+    agents: AgentsLike, price: list[float]
+) -> Callable[[Any], str | None]:
+    """Останов по ходу потока: деньги, зацикливание, шаги."""
+    cap = spending.call_cap(agents.config, "executor_budget_usd")
+    # `steps` самого OpenCode — только просьба модели закругляться (проба:
+    # 200+ вызовов при steps=8), поэтому потолок держит драйвер.
+    max_steps = int(agents.config.get("opencode_steps", engines.OPENCODE_STEPS))
+    spent, steps, same, last = 0.0, 0, 0, ""
+
+    def stop(ev: Any) -> str | None:
+        nonlocal spent, steps, same, last
+        if ev.kind == agents.driver.USAGE:
+            spent += opencode_cost(ev.payload["tokens"], price)
+            steps += 1
+            if cap is not None and spent > cap:
+                return "budget_exhausted"
+            if steps > max_steps:
+                return "max_steps"
+        elif ev.kind == agents.driver.TOOL_CALL:
+            same = same + 1 if ev.payload["call"] == last else 1
+            last = ev.payload["call"]
+            if same >= 5:
+                return "loop"
+        return None
+
+    return stop
+
+
+@contextlib.contextmanager
+def opencode_call(
+    agents: AgentsLike, kind: str, model: str
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """(добавки к start, добавки к collect) на время вызова; у прочих
+    движков пусто. Все отказы стенда — здесь, до запуска процесса."""
+    if kind != "opencode":
+        yield {}, {}
+        return
+    with tempfile.TemporaryDirectory(prefix="swarm-opencode-",
+                                     ignore_cleanup_errors=True) as xdg:
+        env = engines.opencode_env(agents.config, model, xdg)
+        engines.check_opencode_version(env)
+        price = engines.openrouter_model(agents.config, model)["price"]
+        yield (
+            {"env": env, "stderr_event": agents.driver.opencode_stderr_error},
+            {"stop_when": opencode_stop(agents, price)},
+        )
+
+
+def opencode_outcome(
+    agents: AgentsLike,
+    task: dict[str, Any],
+    iteration: int,
+    result: Any,
+    model: str,
+) -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+    """Отчёт из текста, цена из токенов, отказ провайдера — исключением."""
+    env = result.report
+    tokens = env["tokens"]
+    facts: dict[str, Any]
+    if tokens is None:
+        facts = {"cost_unknown": True,
+                 "cost_cap": agents.config.get("executor_budget_usd")}
+    else:
+        price = engines.openrouter_model(agents.config, model)["price"]
+        facts = {"cost_usd": round(opencode_cost(tokens, price), 6),
+                 "tokens_in": tokens["input"],
+                 "tokens_out": tokens["output"] + tokens["reasoning"],
+                 "cache_read": tokens["cache_read"],
+                 "cache_write": tokens["cache_write"]}
+    reason = result.reason
+    error = env["error"]
+    if reason == "api_error" and error:
+        _raise_provider_error(agents, task, iteration, error, facts)
+        if error["statusCode"] is None and tokens is None:
+            # Неверная модель и подобное: работа не начиналась. «crash» —
+            # слово, по которому петля останавливает прогон после двух подряд.
+            reason = "crash"
+    report = parsing_mod.report_in(env["text"]) if reason == "done" else None
+    if reason == "done" and report is None:
+        reason = "no_report"
+    return report, reason, facts
+
+
+def _raise_provider_error(
+    agents: AgentsLike,
+    task: dict[str, Any],
+    iteration: int,
+    error: dict[str, Any],
+    facts: dict[str, Any],
+) -> None:
+    """401/402/403 и 404 «нет endpoint» — стоп прогона, 429/5xx/таймаут —
+    ожидание. Цена уже сделанных шагов пишется в ту же строку: исключение
+    обходит метрику."""
+    status = error["statusCode"]
+    message = str(error["message"])[:500]
+    # 404 «No endpoints found»: order или политика данных не оставили
+    # провайдера — это конфиг, повтор раунда ответит тем же.
+    no_endpoint = status == 404 and "no endpoints found" in message.lower()
+    if status in (401, 402, 403) or no_endpoint:
+        if no_endpoint:
+            message = f"OpenRouter не нашёл endpoint под конфиг: {message}"
+        elif status == 402:
+            message = f"кредит OpenRouter исчерпан ({message})"
+        else:
+            message = f"OpenRouter отклонил ключ ({status}): {message}"
+        agents.state.metric(task=task["id"], iter=iteration, phase="implement",
+                            engine="opencode", reason="executor_unavailable",
+                            provider_message=message, **facts)
+        # Петля считает, что задача уже в pending (так делает её ветка
+        # мгновенной аварии).
+        agents.state.set_status(task["id"], "pending",
+                                reason="executor_unavailable")
+        raise agents.loop_mod.ExecutorUnavailableError(message)
+    lowered = message.lower()
+    if (error["retryable"] or status in (408, 429)
+            or (isinstance(status, int) and status >= 500)
+            or "timeout" in lowered or "timed out" in lowered):
+        agents.state.metric(task=task["id"], iter=iteration, phase="implement",
+                            engine="opencode", quota_wait=True,
+                            provider_message=message, **facts)
+        raise agents.loop_mod.QuotaExceededError(message)
 
 
 def claude_outcome(

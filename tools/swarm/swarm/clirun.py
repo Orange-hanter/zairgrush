@@ -318,7 +318,7 @@ def _log_agent_versions(st: Any) -> None:
     (движок мог быть и не выбран) — в журнал уезжает None.
     """
     versions: dict[str, str | None] = {}
-    for name in ("kimi", "claude"):
+    for name in ("kimi", "claude", "opencode"):
         exe = shutil.which(name)
         if not exe:
             versions[name] = None
