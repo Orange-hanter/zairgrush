@@ -3,11 +3,13 @@
 import argparse
 import ctypes.util
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import traceback
+from typing import Any
 
 # Каталог модуля — в путь поиска: рой не устанавливается пакетом (см. obs.py).
 _HERE = str(pathlib.Path(__file__).resolve().parent)
@@ -107,6 +109,24 @@ def _probe_version(
     else:
         out = (proc.stdout or "").strip().splitlines()
     checks.append((True, name, out[0] if out else fallback))
+
+
+def _openrouter_check(cfg: dict[str, Any]) -> tuple[bool | None, str, str]:
+    """Строка доктора об OpenRouter. Ключ — только «задан/нет»."""
+    orconfig = cli.load_mod("orconfig")
+    problems = orconfig.validate(cfg)
+    if problems:
+        return False, "openrouter", "; ".join(problems)
+    table = cfg.get("openrouter", {})
+    used = any(orconfig.engine_for(cfg, role, role == "confirm") == "openrouter"
+               for role in orconfig.ROLES)
+    code = orconfig.allowed(cfg)
+    has_key = bool(os.environ.get(
+        table.get("key_env", orconfig.DEFAULT_KEY_ENV), "").strip())
+    note = (f"код {'разрешён' if code else 'запрещён'}, "
+            f"моделей в таблице {len(table.get('models', {}))}, "
+            f"ключ {'задан' if has_key else 'нет'}")
+    return (code and has_key) if used else None, "openrouter", note
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -254,6 +274,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                        ("внутри .claude/ — Claude Code считает файлы там "
                         "чувствительными, исполнитель вернёт dispute "
                         "вместо работы; перенесите стенд наружу")))
+
+    checks.append(_openrouter_check(cfg))
 
     # ctags: важно отличить Universal от Exuberant — под именем `ctags`
     # ставится древняя реализация без JSON и ролей

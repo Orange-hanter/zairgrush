@@ -91,6 +91,9 @@ KNOWN_CONFIG_KEYS = frozenset(
         "plan_effort",
         "plan_timeout",
         "review_model",
+        "openrouter",
+        "review_engine",
+        "confirm_engine",
         "review_effort",
         "review_model_pool",
         "review_effort_pool",
@@ -204,6 +207,8 @@ def load_config(root: str | pathlib.Path) -> dict[str, Any]:
                     f"если это настройка петли, проверь имя",
                     file=sys.stderr,
                 )
+            for problem in load_mod("orconfig").validate(parsed):
+                print(f"ВНИМАНИЕ: {path}: {problem}", file=sys.stderr)
             for key in ("review_arm_pool", "confirm_arm_pool"):
                 bad = _bad_arms(parsed.get(key))
                 if bad:

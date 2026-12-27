@@ -99,7 +99,8 @@ def _error_text(detail: bytes, reason: str, key: str) -> str:
         parsed = strip_key(json.loads(detail), key)
     except (ValueError, RecursionError):
         return redact(reason, key)[:300]
-    return redact(json.dumps(parsed, ensure_ascii=False), key)[:300]
+    # 600: «No endpoints found …» называет убравший хост фильтр в конце.
+    return redact(json.dumps(parsed, ensure_ascii=False), key)[:600]
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -146,7 +147,7 @@ def chat(base_url: str, key: str, body: dict[str, Any],
                          else {"message": error}, key)
         code = info.get("code")
         raise OrError(code if isinstance(code, int) else 0,
-                      redact(str(info.get("message")), key)[:300])
+                      redact(str(info.get("message")), key)[:600])
     return parsed
 
 
