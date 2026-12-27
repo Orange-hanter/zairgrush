@@ -711,6 +711,12 @@ MUTATIONS = [
      "    raw_diff = agents.work_diff() if batch_diff is None else batch_diff",
      "    raw_diff = agents.work_diff()",
      "test_review_failure"),
+    # --- ревью через OpenRouter (FAC-002) ---
+    ("openrouter: ход без usage.cost снова бесплатен",
+     "swarm/orclient.py",
+     "    run.cost_unknown = True\n    if isinstance(prompt, int)",
+     "    run.cost_unknown = True\n    return\n    if isinstance(prompt, int)",
+     "test_orclient"),
 ]
 
 

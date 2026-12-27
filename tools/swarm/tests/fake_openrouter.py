@@ -1,11 +1,13 @@
 """Фейковый OpenRouter на 127.0.0.1: очередь ответов и запись запросов.
 
 Общий для тестов FAC-002, FAC-008 и FAC-010. Ответ в очереди — dict
-(тело с кодом 200) или кортеж (код, тело, заголовки). Пустая очередь —
+(тело с кодом 200) или кортеж (код, тело, заголовки[, пауза]): тело bytes
+уходит как есть, пауза — секунд перед каждым байтом. Пустая очередь —
 код 500, чтобы лишний запрос не прошёл незамеченным.
 """
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -40,15 +42,24 @@ class FakeOpenRouter:
                 fake.headers.append(dict(self.headers))
                 item = fake.queue.pop(0) if fake.queue else (
                     500, {"error": {"message": "очередь пуста"}}, {})
-                status, body, headers = (item if isinstance(item, tuple)
-                                         else (200, item, {}))
-                data = json.dumps(body).encode()
+                status, body, headers, *pause = (
+                    item if isinstance(item, tuple) else (200, item, {}))
+                data = (body if isinstance(body, bytes)
+                        else json.dumps(body).encode())
                 self.send_response(status)
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(data)
+                if not pause:
+                    self.wfile.write(data)
+                    return
+                try:
+                    for i in range(len(data)):
+                        time.sleep(pause[0])
+                        self.wfile.write(data[i:i + 1])
+                except OSError:
+                    pass  # клиент ушёл по своему таймауту
 
             def log_message(self, *_args):
                 pass

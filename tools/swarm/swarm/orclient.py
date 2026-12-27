@@ -2,8 +2,11 @@
 
 Только stdlib (urllib, как helpers.py). Модель — недоверенный вход: цикл
 ограничен числом ходов, деньгами и временем стены. Ключ не попадает ни в
-текст ошибки, ни в цепочку исключений, ни в результат.
+текст ошибки, ни в цепочку исключений, ни в результат. Вычищается уже
+РАЗОБРАННОЕ (в сыром JSON ключ бывает записан экранированно), и только
+то, что покидает модуль: история запросов уходит модели как есть.
 """
+import contextlib
 import http.client
 import json
 import math
@@ -29,6 +32,8 @@ MAX_RESPONSE_BYTES = 8_000_000
 MAX_CALLS_PER_TURN = 32
 
 Handler = Callable[[dict[str, Any]], str]
+# Цена по счётчикам: (вход без кэша, выход, чтение кэша) -> доллары.
+Estimate = Callable[[int, int, int], float]
 
 
 def redact(text: str, key: str) -> str:
@@ -36,6 +41,20 @@ def redact(text: str, key: str) -> str:
     if key:
         text = text.replace(key, "[REDACTED]")
     return helpers.scrub(text)
+
+
+def strip_key(value: Any, key: str, depth: int = 0) -> Any:
+    """Копия разобранного JSON без ключа — и в ключах объектов, и в значениях."""
+    if depth > 100:
+        return "[REDACTED]"
+    if isinstance(value, str):
+        return value.replace(key, "[REDACTED]") if key else value
+    if isinstance(value, dict):
+        return {strip_key(k, key, depth + 1): strip_key(v, key, depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_key(v, key, depth + 1) for v in value]
+    return value
 
 
 class OrError(Exception):
@@ -56,18 +75,28 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _read(resp: Any, deadline: float) -> bytes:
-    """Тело с общим потолком: таймаут сокета не ловит ответ по капле."""
+def _read(resp: Any, deadline: float, limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    """Тело с общим потолком: таймаут сокета не ловит ответ по капле.
+
+    Читает не больше limit + 1 байта: лишний байт — признак обрезки.
+    """
     chunks: list[bytes] = []
     size = 0
-    while chunk := resp.read1(65536):
+    while size <= limit and (chunk := resp.read1(min(65536, limit + 1 - size))):
         chunks.append(chunk)
         size += len(chunk)
-        if size > MAX_RESPONSE_BYTES:
-            raise OrError(0, "ответ больше допустимого")
         if time.monotonic() > deadline:
             raise OrError(0, "таймаут чтения ответа")
     return b"".join(chunks)
+
+
+def _error_text(detail: str, key: str) -> str:
+    """Тело отказа: разобрать, вычистить и только потом обрезать."""
+    # Не JSON — вычищается как текст.
+    with contextlib.suppress(ValueError, RecursionError):
+        detail = json.dumps(strip_key(json.loads(detail), key),
+                            ensure_ascii=False)
+    return redact(detail, key)[:300]
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -89,18 +118,20 @@ def chat(base_url: str, key: str, body: dict[str, Any],
             headers={"Authorization": f"Bearer {key}",
                      "Content-Type": "application/json"})
         with opener.open(req, timeout=timeout) as resp:
-            parsed = json.loads(_read(resp, deadline))
+            data = _read(resp, deadline)
+            if len(data) > MAX_RESPONSE_BYTES:
+                raise OrError(0, "ответ больше допустимого")
+            parsed = json.loads(data)
     except urllib.error.HTTPError as e:
         try:
-            detail = e.read(4000).decode("utf-8", "replace")
-        except (OSError, http.client.HTTPException):
+            detail = _read(e, deadline, 4000)[:4000].decode("utf-8", "replace")
+        except (OrError, OSError, http.client.HTTPException):
             detail = str(e.reason)
-        # Вычистить ДО обрезки: обрубок ключа фильтр уже не узнает.
-        raise OrError(e.code, redact(detail, key)[:300],
+        raise OrError(e.code, _error_text(detail, key),
                       _retry_after(e.headers.get("Retry-After"))) from None
     except (OSError, http.client.HTTPException) as e:
         raise OrError(0, redact(f"{type(e).__name__}: {e}", key)[:300]) from None
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # Текст ValueError может цитировать заголовок с ключом.
         raise OrError(0, f"ответ или запрос не разобран: "
                          f"{type(e).__name__}") from None
@@ -109,7 +140,8 @@ def chat(base_url: str, key: str, body: dict[str, Any],
     # Отказ хоста OpenRouter отдаёт и телом с кодом 200.
     error = parsed.get("error")
     if error:
-        info = error if isinstance(error, dict) else {"message": error}
+        info = strip_key(error if isinstance(error, dict)
+                         else {"message": error}, key)
         code = info.get("code")
         raise OrError(code if isinstance(code, int) else 0,
                       redact(str(info.get("message")), key)[:300])
@@ -135,20 +167,30 @@ def _count(value: Any) -> int:
     return value if isinstance(value, int) else 0
 
 
-def _account(run: ToolRun, usage: Any) -> None:
+def _account(run: ToolRun, usage: Any, chars: int, max_tokens: int,
+             estimate: Estimate) -> None:
+    """Учесть ход. Без usage.cost пишется оценка: ноль отключал бы потолок."""
     usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("prompt_tokens_details")
+    cached = _count(details.get("cached_tokens")
+                    if isinstance(details, dict) else None)
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    fresh = max(_count(prompt) - cached, 0)
+    run.usage["input_tokens"] += fresh
+    run.usage["output_tokens"] += _count(completion)
+    run.usage["cache_read_input_tokens"] += cached
     cost = usage.get("cost")
     if (isinstance(cost, int | float) and not isinstance(cost, bool)
             and math.isfinite(cost) and cost >= 0):
         run.cost_usd += cost
+        return
+    run.cost_unknown = True
+    if isinstance(prompt, int) and isinstance(completion, int):
+        run.cost_usd += estimate(fresh, completion, cached)
     else:
-        run.cost_unknown = True
-    details = usage.get("prompt_tokens_details")
-    cached = _count(details.get("cached_tokens")
-                    if isinstance(details, dict) else None)
-    run.usage["input_tokens"] += max(_count(usage.get("prompt_tokens")) - cached, 0)
-    run.usage["output_tokens"] += _count(usage.get("completion_tokens"))
-    run.usage["cache_read_input_tokens"] += cached
+        # Счётчиков нет: 3 символа на токен на входе, потолок на выходе.
+        run.cost_usd += estimate(chars // 3, max_tokens, 0)
 
 
 def _arguments(call: dict[str, Any], key: str) -> Any:
@@ -157,7 +199,7 @@ def _arguments(call: dict[str, Any], key: str) -> Any:
     if not isinstance(raw, str):
         return None
     try:
-        return json.loads(raw.replace(key, "[REDACTED]") if key else raw)
+        return strip_key(json.loads(raw), key)
     except (ValueError, RecursionError):
         return None
 
@@ -167,24 +209,23 @@ def run_tools(*, base_url: str, key: str, model: str,
               max_tokens: int, system: str, user: str,
               tools: list[dict[str, Any]], handlers: dict[str, Handler],
               submit_tool: str, max_turns: int, max_cost: float | None,
-              timeout: float,
+              timeout: float, estimate: Estimate,
               on_event: Callable[[dict[str, Any]], None]) -> ToolRun:
     """Цикл: запрос -> вызовы инструментов -> ... -> submit_tool."""
     run = ToolRun()
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
         {"role": "user", "content": user}]
-    run.transcript = messages
     deadline = time.monotonic() + timeout
     forced = False
     for turn in range(1, max_turns + 1):
         if max_cost is not None and run.cost_usd >= max_cost:
             run.stop = "max_cost"
-            return run
+            break
         left = deadline - time.monotonic()
         if left <= 0:
             run.stop = "error"
-            return run
+            break
         body: dict[str, Any] = {
             "model": model, "messages": messages, "tools": tools,
             "provider": provider, "max_tokens": max_tokens,
@@ -194,21 +235,22 @@ def run_tools(*, base_url: str, key: str, model: str,
         if forced or turn == max_turns:
             body["tool_choice"] = {"type": "function",
                                    "function": {"name": submit_tool}}
+        chars = len(json.dumps(body, ensure_ascii=False))
         try:
             reply = chat(base_url, key, body, min(left, REQUEST_TIMEOUT))
         except OrError as e:
             # Без ответа запрос всё равно мог быть оплачен.
             run.cost_unknown |= e.status == 0 or e.status >= 500
             run.stop, run.error = "error", e
-            return run
-        _account(run, reply.get("usage"))
+            break
+        _account(run, reply.get("usage"), chars, max_tokens, estimate)
         run.turns = turn
         choices = reply.get("choices")
         choice = choices[0] if isinstance(choices, list) and choices else None
         message = choice.get("message") if isinstance(choice, dict) else None
         if not isinstance(message, dict):
             run.stop, run.error = "error", OrError(0, "в ответе нет сообщения")
-            return run
+            break
         # Целиком и без изменений: без reasoning_details DeepSeek отвечает 400.
         messages.append(message)
         raw_calls = message.get("tool_calls")
@@ -237,12 +279,13 @@ def run_tools(*, base_url: str, key: str, model: str,
                              "content": out})
         if submitted:
             run.stop = "submitted"
-            return run
+            break
         if forced:
             run.stop = "no_submit"
-            return run
+            break
         if not calls:
             forced = True
             messages.append({"role": "user",
                              "content": f"Call the `{submit_tool}` tool now."})
+    run.transcript = strip_key(messages, key)
     return run

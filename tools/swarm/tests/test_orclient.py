@@ -4,6 +4,7 @@ import importlib.util
 import os
 import pathlib
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -110,6 +111,11 @@ class TestConfig(unittest.TestCase):
 
 
 KEY = "testkey-0123456789abcdef"
+# Тот же ключ, записанный в JSON экранированно: в сырых байтах его нет.
+ESCAPED = "".join(f"\\u{ord(c):04x}" for c in KEY)
+SPEC = oc.ModelSpec(order=["host"], allow_fallbacks=False, quantizations=[],
+                    reasoning=None, price=(1000.0, 2000.0, 500.0),
+                    max_tokens=100)
 
 
 class TestClient(unittest.TestCase):
@@ -129,7 +135,8 @@ class TestClient(unittest.TestCase):
                   "max_tokens": 100, "system": "s", "user": "u", "tools": [],
                   "handlers": {"echo": lambda a: str(a.get("x"))},
                   "submit_tool": "submit", "max_turns": 5, "max_cost": None,
-                  "timeout": 30, "on_event": lambda _e: None}
+                  "timeout": 30, "on_event": lambda _e: None,
+                  "estimate": lambda i, o, c: oc.cost(SPEC, i, o, c)}
         kwargs.update(over)
         return or_.run_tools(**kwargs)
 
@@ -184,7 +191,57 @@ class TestClient(unittest.TestCase):
         fake = self.serve(reply(("echo", {}), cost=0.25),
                           reply(("submit", {}), cost=None))
         run = self.loop(fake)
-        self.assertEqual((run.cost_usd, run.cost_unknown), (0.25, True))
+        # 0.25 названных провайдером и 0.1 оценки за ход без цены.
+        self.assertAlmostEqual(run.cost_usd, 0.35)
+        self.assertTrue(run.cost_unknown)
+
+    def test_missing_cost_is_charged_by_the_token_counts(self):
+        fake = self.serve(reply(("echo", {}), cost=None),
+                          reply(("submit", {})))
+        run = self.loop(fake, max_cost=0.05)
+        # (60 * 1000 + 10 * 2000 + 40 * 500) / 1e6 = 0.1
+        self.assertAlmostEqual(run.cost_usd, 0.1)
+        self.assertEqual((run.stop, run.cost_unknown, len(fake.bodies)),
+                         ("max_cost", True, 1))
+
+    def test_missing_usage_is_charged_by_size_and_max_tokens(self):
+        silent = reply(("echo", {}))
+        del silent["usage"]
+        fake = self.serve(silent, reply(("submit", {})))
+        run = self.loop(fake, system="s" * 3000, max_cost=0.5)
+        # 3000 символов / 3 по цене входа плюс max_tokens по цене выхода.
+        self.assertGreaterEqual(run.cost_usd, 1000 * 1000 / 1e6 + 0.2)
+        self.assertEqual((run.stop, len(fake.bodies)), ("max_cost", 1))
+
+    def test_slow_error_body_does_not_hold_the_call(self):
+        fake = self.serve((500, {"error": {"message": "x" * 40}}, {}, 0.1))
+        started = time.monotonic()
+        with self.assertRaises(or_.OrError) as cm:
+            or_.chat(fake.url, KEY, {}, 0.5)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(cm.exception.status, 500)
+
+    def test_escaped_key_is_redacted_but_history_is_untouched(self):
+        first = reply(("echo", {}), reasoning_details=[{KEY: f"is {KEY}"}])
+        second = reply(("submit", f'{{"note": "{ESCAPED}"}}'))
+        fake = self.serve(first, second)
+        run = self.loop(fake)
+        self.assertEqual(fake.bodies[1]["messages"][2],
+                         first["choices"][0]["message"])
+        self.assertNotIn(KEY, repr(run.result))
+        self.assertNotIn(KEY, repr(run.transcript))
+        self.assertIn("[REDACTED]", repr(run.transcript[2]))
+
+    def test_escaped_key_in_an_error_body(self):
+        raw = f'{{"error": {{"message": "bad {ESCAPED}"}}}}'.encode()
+        for status in (401, 200):
+            with self.subTest(status=status):
+                fake = self.serve((status, raw, {}))
+                with self.assertRaises(or_.OrError) as cm:
+                    or_.chat(fake.url, KEY, {}, 10)
+                text = str(cm.exception)
+                self.assertNotIn(KEY, text)
+                self.assertNotIn(ESCAPED, text)
 
     def test_error_keeps_paid_turns(self):
         fake = self.serve(reply(("echo", {})), (429, {}, {"Retry-After": "7"}))
