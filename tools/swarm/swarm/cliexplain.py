@@ -239,6 +239,11 @@ def _explain(task: dict[str, Any], root: str) -> None:
     if task.get("diagnosis"):
         print(f"\nдиагноз петли:\n  {task['diagnosis']}")
 
+    marks = cli.load_mod("closecheck").lines(task)
+    if marks:
+        print("\nприёмка:")
+        print("\n".join(marks))
+
     rounds = task.get("_rounds") or []
     if rounds:
         print("\nтраектория:")

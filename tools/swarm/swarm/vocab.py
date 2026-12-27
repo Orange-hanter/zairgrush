@@ -62,6 +62,9 @@ KIND_RU = {
     "scope_violation": "нарушение границ",
     "signature_violation": "нарушение замороженных сигнатур",
     "deviations_declared": "исполнитель заявил отступления",
+    "acceptance_unmet": "пункты приёмки не выполнены",
+    "acceptance_evidence_missing": "доказательство пункта не найдено",
+    "acceptance_undeclared": "исполнитель не отчитался по пунктам",
     "executor_unavailable": "исполнитель недоступен",
     "state_written": "состояние записано",
     "pre_existing_dirt": "чужая грязь в дереве",
@@ -429,6 +432,26 @@ def _deviations_declared(r: dict[str, Any]) -> tuple[str, set[str]]:
     return text, {"round", "deviations"}
 
 
+def _acceptance_unmet(r: dict[str, Any]) -> tuple[str, set[str]]:
+    text = f"пункты приёмки не выполнены в раунде {r.get('round')}"
+    items = _seq(r.get("items"))
+    if items:
+        text += ": " + ", ".join(map(str, items))
+    return text, {"round", "items"}
+
+
+def _acceptance_undeclared(r: dict[str, Any]) -> tuple[str, set[str]]:
+    return (f"исполнитель не отчитался по пунктам в раунде {r.get('round')}: "
+            + ", ".join(map(str, _seq(r.get("items")))), {"round", "items"})
+
+
+def _acceptance_evidence_missing(r: dict[str, Any]) -> tuple[str, set[str]]:
+    text = (f"пункт {r.get('item')} (раунд {r.get('round')}): доказательство "
+            f"не найдено, отметка понижена до unverifiable: "
+            f"{_s(r.get('evidence'))}")
+    return text, {"round", "item", "evidence"}
+
+
 def _executor_unavailable(r: dict[str, Any]) -> tuple[str, set[str]]:
     return (f"исполнитель недоступен, прогон остановлен: {_s(r.get('stderr'))}",
             {"stderr"})
@@ -506,6 +529,9 @@ NARRATORS: dict[str, Narrator] = {
     "scope_violation": _scope_violation,
     "signature_violation": _signature_violation,
     "deviations_declared": _deviations_declared,
+    "acceptance_unmet": _acceptance_unmet,
+    "acceptance_evidence_missing": _acceptance_evidence_missing,
+    "acceptance_undeclared": _acceptance_undeclared,
     "executor_unavailable": _executor_unavailable,
     "state_written": lambda r: (
         f"состояние записано (отпечаток {r.get('sha')})", {"sha"}),

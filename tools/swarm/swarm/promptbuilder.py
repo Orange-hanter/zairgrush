@@ -15,6 +15,7 @@ _HERE = str(HERE)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import closecheck  # noqa: E402
 import docctx  # noqa: E402
 import modlock  # noqa: E402
 from agents_types import AgentsLike  # noqa: E402
@@ -232,6 +233,10 @@ def handoff(agents: AgentsLike, task: dict[str, Any], feedback: str | None,
           "IS yours to edit, including tests that pin values your "
           "change legitimately shifts.")
     acc = "\n".join("- " + a for a in task.get("acceptance") or [])
+    acc_report = ""
+    if closecheck.enabled(agents.config) and closecheck.items(task):
+        acc = "\n".join(f"- [{i}] {a}" for i, a in closecheck.items(task))
+        acc_report = closecheck.executor_block()
     fb = ""
     if feedback:
         fb = ("\n## Feedback — you must address it\n"
@@ -303,7 +308,7 @@ Finish with EXACTLY one JSON object, no markdown fence:
  вердикт, и её сверяет оркестратор"}}
 Free text you write (`summary`, `dispute`) is read by a human — write it in
 RUSSIAN.
-"""
+{acc_report}"""
 
 
 def review_prompt_parts(task: dict[str, Any], gate_tail: str, diff: str,
@@ -312,7 +317,9 @@ def review_prompt_parts(task: dict[str, Any], gate_tail: str, diff: str,
                          memory: str = "", lens: str = "",
                          retry_note: str = "",
                          boundary_note: str = "",
-                         blast: str = "") -> tuple[str, str, str]:
+                         blast: str = "",
+                         acceptance_check: bool = False,
+                         ) -> tuple[str, str, str]:
     """Промпт ревьюера, разрезанный по границам кэша (§8).
 
     Три части — тот же порядок «неизменное → постоянное в задаче →
@@ -335,6 +342,10 @@ def review_prompt_parts(task: dict[str, Any], gate_tail: str, diff: str,
     выключенном флаге не меняет ни байта, и плечи замера сравнимы.
     """
     acc = "\n".join("- " + a for a in task.get("acceptance") or [])
+    # Блок живёт в части задачи: rules_sha от ключа не меняется.
+    if acceptance_check and closecheck.items(task):
+        acc = ("\n".join(f"- [{i}] {a}" for i, a in closecheck.items(task))
+               + "\n" + closecheck.reviewer_block(task).rstrip())
     # Решения человека обязаны быть видны и РЕВЬЮЕРУ, иначе он
     # продолжает требовать то, что уже отклонено: на приёмке он трижды
     # просил reno release note после явного «не добавлять».
