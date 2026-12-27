@@ -184,7 +184,6 @@ def on_verdict(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
     result = {k: v for k, v in result.items() if k != "polish"}
     records = loop.finding_rows = ledger.update(
         loop.state, task, loop.finding_rows, result, suppressed, iteration, diff_sha,
-        was_confirmation,
         (getattr(loop.agents, "last_tuning", None) or {}).get("model"))
     if result.get("verdict") != "approve":
         return result

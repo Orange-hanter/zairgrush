@@ -95,7 +95,7 @@ def _write(state: Any, task_id: Any, rows: list[dict[str, Any]]) -> None:
 def update(state: Any, task: dict[str, Any], known: list[dict[str, Any]],
            verdict: dict[str, Any],
            suppressed: list[dict[str, Any]], round_no: int, diff_sha: str,
-           confirming: bool, model: str | None) -> list[dict[str, Any]]:
+           model: str | None) -> list[dict[str, Any]]:
     """Свести вердикт раунда с записями задачи `known`; вернуть все."""
     rows = {r["fid"]: dict(r) for r in known}
     seen: set[str] = set()
@@ -131,7 +131,7 @@ def update(state: Any, task: dict[str, Any], known: list[dict[str, Any]],
             if row.get("status") != "waived" or diffs[diff_sha] == "blocker":
                 row.update(status="open", closed_round=None,
                            severity=diffs[diff_sha])
-        elif (row.get("status") in OPEN and not confirming
+        elif (row.get("status") in OPEN
                 and verdict.get("verdict") != "blocked"):
             row.update(status="fixed", closed_round=round_no)
     if rows:
