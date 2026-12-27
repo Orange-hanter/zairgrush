@@ -24,7 +24,8 @@ class LoopLike(Protocol):
     run_dirt: set[str]
     head_before: str | None
     state_before: str | None
-    git_meta_before: dict[str, bytes | None] | None
+    git_meta_before: dict[tuple[str, str, str], list[str]] | None
+    git_tamper: str
     gate_green: str | None
     gate_green_tail: str
 

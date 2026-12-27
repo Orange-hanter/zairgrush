@@ -155,7 +155,10 @@ class Loop:
         self.run_dirt: set[str] = set()  # дерево до старта ПРОГОНА
         self.head_before: str | None = None  # история до старта задачи
         self.state_before: str | None = None  # состояние петли до старта
-        self.git_meta_before: dict[str, bytes | None] | None = None
+        # Эталон — один на прогон: задача, ушедшая мимо проверки, не
+        # передаёт свои настройки следующей как исходные.
+        self.git_meta_before: gitops.GitMeta | None = None
+        self.git_tamper = ""  # настройки git подменены: прогон встаёт
         # Отпечаток дерева последнего зелёного гейта (gitops.gate).
         self.gate_green: str | None = None
         self.gate_green_tail = ""
@@ -612,6 +615,12 @@ class Loop:
             self.config, self.agents.config = old_loop, old_agents
 
     def run_task(self, task: dict[str, Any]) -> str:
+        self.git_tamper = ""
+        if self.git_meta_before is None:
+            self.git_meta_before = gitops.git_meta(self)
+        self._check_git_settings(task["id"], started=False)
+        if self.git_tamper:
+            return "blocked"
         with self._ambient_scope(task["id"]):
             try:
                 return self._run_task(task)
@@ -620,6 +629,29 @@ class Loop:
                 # терминальным путём, что и проверка между раундами:
                 # задача ни в чём не виновата — pending, работа в stash.
                 return self._budget_stop(task, e.spent, e.budget)
+            finally:
+                # Любой выход из задачи, а не только проверка перед ревью:
+                # гейт, спор или авария до неё не доходят.
+                self._check_git_settings(task["id"], started=True)
+
+    def _check_git_settings(self, tid: str, started: bool) -> None:
+        if self.git_tamper:
+            return  # проверка целостности уже заблокировала и спросила
+        self.git_tamper = gitops.git_meta_drift(self)
+        if not self.git_tamper:
+            return
+        self.state.log("integrity_violation", task=tid,
+                       violations=[self.git_tamper])
+        qid = self.state.ask(tid, ASK_USER, self.git_tamper)
+        # Неначатая задача остаётся в очереди, закоммиченная — в done.
+        if started and not any(
+                t["id"] == tid and t.get("status") == "done"
+                for t in self.state.load_tasks()["tasks"]):
+            self.state.set_status(
+                tid, "blocked", reason="integrity", question_id=qid,
+                diagnosis=self.git_tamper,
+            )
+        self.ui(f"    НАСТРОЙКИ GIT ИЗМЕНЕНЫ [{qid}]: прогон остановлен")
 
     def _budget_stop(
         self,
@@ -664,7 +696,6 @@ class Loop:
             )
         self.head_before = self.sh(["git", "rev-parse", "HEAD"]).stdout.strip()
         self.state_before = self.state_fingerprint()
-        self.git_meta_before = gitops.git_meta(self)
 
         ok, tail = self.gate(task)
         if not ok:
@@ -970,6 +1001,7 @@ class Loop:
                     stash=stash,
                     iterations=iteration,
                     question_id=qid,
+                    diagnosis="; ".join(violations),
                 )
                 self.ui(f"    ЦЕЛОСТНОСТЬ НАРУШЕНА [{qid}]: {violations[0]}")
                 return "blocked"
@@ -1527,6 +1559,8 @@ class Loop:
         # Счётчик автовозобновлений — на ПРОГОН, не на задачу: квота
         # общая, и каждая пауза тратит одну попытку из quota_resume_max.
         resumes = 0
+        # Эталон настроек снимет первая задача прогона и он один до конца.
+        self.git_meta_before = None
         # Доска должна существовать с первой секунды прогона, а не с
         # первого раунда: открыть её человек хочет сразу.
         self.refresh_board()
@@ -1597,6 +1631,8 @@ class Loop:
                     # по имени класса: исключение могло подняться из чужой
                     # копии модуля.
                     self.refresh_board()
+                    if self.git_tamper:
+                        break
                     wait_s = self._quota_resume_wait(str(e), resumes)
                     if wait_s is None:
                         # Дефолт прежний: наверх, к exit-коду 4 — «когда
@@ -1629,6 +1665,8 @@ class Loop:
                 self.refresh_board()
                 break
             self.refresh_board()
+            if self.git_tamper:
+                break
             if results.get(task["id"]) == "budget_stop":
                 # Задача вернулась в pending — без break ready_tasks выдал
                 # бы её снова, и петля кружила бы по «исчерпано» вечно.
@@ -1638,6 +1676,8 @@ class Loop:
                 self._batch_reviews([str(task["milestone"])], force=False)
             if limit and len(results) >= limit:
                 break
+        if self.git_tamper:
+            results["_git"] = "settings_changed"
         if results:
             self._memory_reflect()
         return results
@@ -1688,6 +1728,8 @@ class Loop:
     def _rescue(self, task: dict[str, Any], reason: str) -> str:
         """Спасти задачу и работу после аварии: stash, blocked, вопрос."""
         tid = task["id"]
+        if self.git_tamper:
+            reason = f"{reason}. {self.git_tamper}"
         self.state.log("task_crashed", task=tid, reason=reason)
         try:
             stash = self.cleanup(task, "crash")

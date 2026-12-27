@@ -40,6 +40,10 @@ import lockprobe  # noqa: E402 — каталог добавлен строко�
 import obs  # noqa: E402
 import registry  # noqa: E402
 
+# Ссылки `git replace` подменяют содержимое при чтении: ревьюер увидел бы не
+# то, что лежит в истории. Процесс петли и всё, что он запускает, их не читают.
+os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+
 log = obs.get_logger("state")
 
 LEGAL_STATUS = {"pending", "in_progress", "in_review", "done", "blocked"}
@@ -157,6 +161,17 @@ def record_decision(task: dict[str, Any], text: str) -> None:
     task["human_decisions"] = prior
     task["human_answer"] = (prior[0] if len(prior) == 1
                             else "\n".join(f"- {d}" for d in prior))
+
+
+def git_z(root: str | pathlib.Path, *args: str) -> list[str]:
+    """NUL-разделённый вывод git. Байтами: текстовый режим переводит `\r`
+    внутри имени файла, и файл выпадает из списка."""
+    r = subprocess.run(["git", *args], cwd=root, capture_output=True,
+                       check=False)
+    if r.returncode != 0:
+        raise StateError(f"git {' '.join(args[:2])} не отработал (код "
+                         f"{r.returncode}): {os.fsdecode(r.stderr).strip()[:300]}")
+    return [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
 
 
 class SwarmState:
@@ -412,9 +427,9 @@ class SwarmState:
         """
         # -z: иначе не-ASCII и пробелы приходят в кавычках с escape-кодами;
         # --no-renames: переименование — это удаление плюс создание.
-        out = self.git("status", "--porcelain", "-z", "--no-renames",
-                       "-uall").stdout
-        return [entry[3:] for entry in out.split("\0") if entry[3:]]
+        out = git_z(self.root, "status", "--porcelain", "-z", "--no-renames",
+                    "-uall")
+        return [entry[3:] for entry in out if entry[3:]]
 
     def diff_base(self) -> str:
         """С чем сравнивать работу агента: HEAD, а до первого коммита —
@@ -431,9 +446,49 @@ class SwarmState:
                              f"{r.returncode}): {(r.stderr or '').strip()[:300]}")
         return r.stdout
 
-    def review_diff(self, *args: str) -> str:
-        """Единственный способ построить дифф для ревьюера."""
-        return self.checked_git("diff", *DIFF_FLAGS, *args)
+    def _numstat(self, revs: tuple[str, ...],
+                 paths: list[str]) -> list[list[str]]:
+        rows = git_z(self.root, "diff", *DIFF_FLAGS, "--numstat", "-z", *revs,
+                     "--", *paths)
+        return [row.split("\t", 2) for row in rows]
+
+    def review_paths(self, *revs: str, paths: list[str]) -> set[str]:
+        """Файлы, которые входят в дифф для ревьюера."""
+        return {row[2] for row in self._numstat(revs, paths)}
+
+    def _is_text(self, revs: tuple[str, ...], specs: list[str]) -> bool:
+        # Контекст без предела: в выводе обе стороны файла целиком.
+        r = subprocess.run(
+            ["git", "diff", *DIFF_FLAGS, "--text", "-U1000000000", *revs,
+             "--", *specs], cwd=self.root, capture_output=True, check=False)
+        if r.returncode != 0:
+            raise StateError(f"git diff --text не отработал (код {r.returncode})")
+        try:
+            r.stdout.decode()
+        except UnicodeDecodeError:
+            return False
+        return b"\0" not in r.stdout
+
+    def review_diff(self, *revs: str, paths: list[str]) -> str:
+        """Единственный способ построить дифф для ревьюера.
+
+        Атрибут `-diff` (любой .gitattributes или info/attributes) прячет
+        текст за «Binary files differ» — такие файлы показываются с --text.
+        Настоящие бинарники (NUL или не utf-8) остаются свёрнутыми.
+        """
+        def render(specs: list[str], *extra: str) -> str:
+            return self.checked_git("diff", *DIFF_FLAGS, *extra, *revs,
+                                    "--", *specs)
+
+        diff = render(paths)
+        for added, deleted, path in self._numstat(revs, paths):
+            if (added, deleted) != ("-", "-"):
+                continue
+            # Без содержимого одноимённого каталога (замена файл/каталог).
+            only = [f":(top,literal){path}", f":(top,exclude,literal){path}/"]
+            if self._is_text(revs, only):
+                diff = diff.replace(render(only), render(only, "--text"), 1)
+        return diff
 
     def work_diff(self) -> str:
         """Дифф работы агента, включая СОЗДАННЫЕ файлы.
@@ -451,8 +506,8 @@ class SwarmState:
         её, ни тратить на неё бюджет.
         """
         self.checked_git("add", "-A", "-N")
-        return self.review_diff(self.diff_base(), "--", ".",
-                                *OWNED_EXCLUDE_PATHSPECS)
+        return self.review_diff(self.diff_base(),
+                                paths=[".", *OWNED_EXCLUDE_PATHSPECS])
 
     def total_spend(self) -> float:
         """Сколько уже стоил прогон. Считается по факту из метрик.

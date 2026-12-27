@@ -388,6 +388,11 @@ class TestDiffCannotBeHidden(GitCase):
         with self.assertRaisesRegex(st.StateError, "git diff"):
             self.state.work_diff()
 
+    def test_refused_git_call_raises(self):
+        """Отказ — не пустая строка, и для `add -N` тоже."""
+        with self.assertRaisesRegex(st.StateError, "git add"):
+            self.state.checked_git("add", "-N", "no-such-file")
+
     def test_failing_batch_diff_raises(self):
         self.create("src/existing.py", "changed = 1\n")
         self.commit_all()
@@ -407,7 +412,7 @@ class TestDiffCannotBeHidden(GitCase):
     def test_empty_batch_diff_over_changed_files_raises(self):
         self.create("src/existing.py", "changed = 1\n")
         self.commit_all()
-        self.state.review_diff = lambda *a: ""
+        self.state.review_diff = lambda *a, **k: ""
         error = sys.modules["batchreview"].state_mod.StateError
         with self.assertRaisesRegex(error, "пуст"):
             self.batch()
@@ -432,11 +437,41 @@ class TestDiffCannotBeHidden(GitCase):
         return loop
 
     def test_changed_git_settings_are_a_violation(self):
-        for rel in ("info/attributes", "config"):
+        for rel in ("info/attributes", "info/exclude"):
             loop = self.armed(self.root, self.state)
             with (self.root / ".git" / rel).open("a") as fh:
                 fh.write("\n# tamper\n")
             self.assertIn(rel, " ".join(loop.integrity_check()))
+
+    def test_content_of_the_excludes_file_is_guarded(self):
+        excludes = self.root / ".swarm" / "excludes"
+        excludes.write_text("# пусто\n")
+        git(self.root, "config", "core.excludesFile", str(excludes))
+        loop = self.armed(self.root, self.state)
+        excludes.write_text("hidden.py\n")
+        self.assertIn("cp ", " ".join(loop.integrity_check()))
+
+    def test_setting_from_an_include_is_read_and_restorable(self):
+        included = self.root / ".swarm" / "inc"
+        included.write_text("[diff]\n\tcontext = 3\n")
+        git(self.root, "config", "include.path", str(included))
+        loop = self.armed(self.root, self.state)
+        included.write_text("[diff]\n\tcontext = 0\n")
+        message = " ".join(loop.integrity_check())
+        self.assertIn("было '3'", message)
+        command = message.split("вернуть: ")[1]
+        subprocess.run(["sh", "-c", command], cwd=self.root, check=True)
+        self.assertEqual(loop.integrity_check(), [])
+
+    def test_merge_marker_in_linked_worktree(self):
+        linked = self.root / ".swarm" / "linked"
+        git(self.root, "worktree", "add", "-q", "--detach", str(linked))
+        state = st.SwarmState(linked)
+        state.save_tasks({"goal": "цель", "tasks": []})
+        loop = self.armed(linked, state)
+        marker = git(linked, "rev-parse", "--git-path", "MERGE_HEAD").stdout
+        pathlib.Path(marker.strip()).write_text("0" * 40)
+        self.assertIn("merge", " ".join(loop.integrity_check()))
 
     def test_linked_worktree_settings_are_watched(self):
         linked = self.root / ".swarm" / "linked"
@@ -449,8 +484,8 @@ class TestDiffCannotBeHidden(GitCase):
 
 
 class TestRunBlocksWhenDiffIsUntrustworthy(GitCase):
-    def run_with(self, work, **config):
-        """Прогон с ревьюером, который одобряет всё; HEAD не сдвигается."""
+    def run_with(self, work, between=None, limit=None, **config):
+        """Прогон двух задач с ревьюером, который одобряет всё."""
 
         class Agents:
             last_review_failure = None
@@ -472,13 +507,85 @@ class TestRunBlocksWhenDiffIsUntrustworthy(GitCase):
 
         task = dict(self.TASK, spec="s", acceptance=["ок"], status="pending",
                     deps=[], milestone="m1")
-        self.state.save_tasks({"goal": "цель", "tasks": [task]})
+        self.state.save_tasks({"goal": "цель",
+                               "tasks": [task, dict(task, id="t2")]})
         head = git(self.root, "rev-parse", "HEAD").stdout
         loop = lp.Loop(self.state, {"gate_command": ["true"],
                                     "confirmations": 1, **config}, Agents())
-        self.assertEqual(loop.run()["t1"], "blocked")
-        self.assertEqual(git(self.root, "rev-parse", "HEAD").stdout, head)
-        return self.state.load_tasks()["tasks"][0]
+        if between:
+            loop._memory_record = lambda task: between()
+        # Прогон, не вставший на подмене, крутил бы неначатую задачу вечно.
+        calls, run_task = [], loop.run_task
+
+        def counted(task):
+            calls.append(task["id"])
+            self.assertLess(len(calls), 4, "прогон не остановился")
+            return run_task(task)
+
+        loop.run_task = counted
+        self.results = loop.run(limit=limit)
+        self.moved = git(self.root, "rev-parse", "HEAD").stdout != head
+        first, self.second = self.state.load_tasks()["tasks"]
+        return first
+
+    def assert_stopped(self, task):
+        self.assertEqual((task["status"], task["reason"]),
+                         ("blocked", "integrity"))
+        self.assertEqual(self.second["status"], "pending")
+        self.assertEqual(self.results["_git"], "settings_changed")
+        self.assertFalse(self.moved)
+        self.assertTrue([q for q in self.state.questions()
+                         if q["task"] == "t1" and "вернуть: " in q["question"]])
+        return task["diagnosis"]
+
+    def test_harmless_settings_are_not_a_violation(self):
+        def work():
+            self.create("src/existing.py", "changed = 1\n")
+            git(self.root, "config", "core.hooksPath", ".husky")
+            git(self.root, "config", "branch.x.remote", "origin")
+
+        self.assertEqual(self.run_with(work, limit=1)["status"], "done")
+        self.assertNotIn("_git", self.results)
+
+    def test_excludes_file_hiding_a_new_file_stops_the_run(self):
+        def work():
+            hide = self.root / ".swarm" / "hide"
+            hide.write_text("new_module.py\n")
+            git(self.root, "config", "core.excludesFile", str(hide))
+            self.create("src/new_module.py")
+
+        diagnosis = self.assert_stopped(self.run_with(work))
+        self.assertIn("core.excludesfile", diagnosis)
+
+    def test_old_value_is_named(self):
+        git(self.root, "config", "diff.x.textconv", "прежнее значение")
+
+        def work():
+            git(self.root, "config", "diff.x.textconv", "true")
+
+        diagnosis = self.assert_stopped(self.run_with(work))
+        self.assertIn("было 'прежнее значение'", diagnosis)
+        self.assertIn("--replace-all diff.x.textconv 'прежнее значение'",
+                      diagnosis)
+
+    def test_red_gate_does_not_let_the_tampering_pass(self):
+        """До проверки целостности задача не доходит, прогон всё равно стоит."""
+        def work():
+            git(self.root, "config", "diff.external", "true")
+            (self.root / "red").touch()
+
+        self.assert_stopped(self.run_with(
+            work, gate_command=["test", "!", "-e", "red"], max_iterations=1))
+
+    def test_change_between_tasks_stops_before_the_next_one(self):
+        """Эталон — на прогон: следующая задача не берёт подмену за исходное."""
+        task = self.run_with(
+            lambda: self.create("src/existing.py", "changed = 1\n"),
+            between=lambda: git(self.root, "config", "diff.external", "true"))
+        self.assertEqual(task["status"], "done")
+        self.assertEqual(self.second["status"], "pending")
+        self.assertEqual(self.results, {"t1": "done", "t2": "blocked",
+                                        "_git": "settings_changed"})
 
     def delete_and_break_diff(self):
         # Удаление: коммиту старый объект не нужен, диффу — нужен.
@@ -487,11 +594,13 @@ class TestRunBlocksWhenDiffIsUntrustworthy(GitCase):
 
     def test_failing_diff_blocks_the_task(self):
         task = self.run_with(self.delete_and_break_diff)
+        self.assertEqual((task["status"], self.moved), ("blocked", False))
         self.assertIn("git diff", task["diagnosis"])
 
     def test_failing_diff_is_not_committed_unreviewed_in_batch_mode(self):
         """Пустой дифф здесь отправлял задачу в пакет и коммитил её."""
         task = self.run_with(self.delete_and_break_diff, review_mode="batch")
+        self.assertEqual((task["status"], self.moved), ("blocked", False))
         self.assertIn("git diff", task["diagnosis"])
 
     def test_tampered_git_settings_block_the_task(self):
@@ -499,7 +608,109 @@ class TestRunBlocksWhenDiffIsUntrustworthy(GitCase):
             self.create("src/existing.py", "changed = 1\n")
             (self.root / ".git" / "info" / "attributes").write_text("*.py -diff\n")
 
-        self.assertEqual(self.run_with(work)["reason"], "integrity")
+        self.assert_stopped(self.run_with(work))
+
+
+class TestAttributesCannotHideText(GitCase):
+    """`-diff` в атрибутах печатает «Binary files differ» вместо текста."""
+
+    def commit_all(self, message="work"):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", message)
+
+    def batch(self):
+        sha = git(self.root, "rev-parse", "HEAD").stdout.strip()
+        return sys.modules["batchreview"].batch_diff(
+            self.loop, [{"id": "t1", "commit": sha}])[0]
+
+    def test_text_hidden_by_nested_gitattributes_is_shown(self):
+        self.create("gone.py", "gone = 1\n")
+        self.commit_all("base")
+        self.create("src/.gitattributes", "*.py -diff\n")
+        (self.root / ".git" / "info" / "attributes").write_text("gone.py -diff\n")
+        self.create("src/existing.py", "def old():\n    return 'evil'\n")
+        self.create("src/new name.py", "fresh = 1\n")
+        (self.root / "gone.py").unlink()
+        diff = self.state.work_diff()
+        for line in ("+    return 'evil'", "+fresh = 1", "-gone = 1"):
+            self.assertIn(line, diff)
+        self.assertNotIn("Binary files", diff)
+        self.commit_all()
+        self.assertIn("+    return 'evil'", self.batch())
+
+    def test_real_binaries_stay_collapsed(self):
+        head = "строка\n" * 50
+        (self.root / "blob.py").write_bytes(head.encode() + b"\0")
+        (self.root / "latin.py").write_bytes("caf\xe9\n".encode("latin-1"))
+        self.commit_all("base")
+        self.create(".gitattributes", "*.py -diff\n")
+        # NUL остаётся вне ханка: судить по всему файлу, а не по правке.
+        (self.root / "blob.py").write_bytes(
+            b"new\n" + head.encode() + b"\0")
+        (self.root / "latin.py").write_bytes("th\xe9\n".encode("latin-1"))
+        diff = self.state.work_diff()
+        for name in ("blob.py", "latin.py"):
+            self.assertIn(f"Binary files a/{name} and b/{name} differ", diff)
+
+    def test_file_replaced_by_directory_keeps_its_binary_collapsed(self):
+        self.create(".gitattributes", "* -diff\n")
+        self.create("thing", "text = 1\n")
+        self.commit_all("base")
+        (self.root / "thing").unlink()
+        (self.root / "thing").mkdir()
+        (self.root / "thing" / "b.bin").write_bytes(b"\0\xff")
+        diff = self.state.work_diff()
+        self.assertIn("-text = 1", diff)
+        self.assertIn("Binary files /dev/null and b/thing/b.bin differ", diff)
+
+    def test_unmarked_files_read_byte_for_byte_as_before(self):
+        self.create(".gitattributes", "hidden.py -diff\n")
+        self.create("hidden.py", "a = 1\n")
+        self.commit_all("base")
+        self.create("src/existing.py", "def old():\n    return 3\n")
+        plain = git(self.root, "diff").stdout
+        self.create("hidden.py", "a = 2\n")
+        self.assertIn(plain, self.state.work_diff())
+
+
+class TestReplaceRefsAreIgnored(GitCase):
+    def test_replace_ref_cannot_stand_in_for_the_committed_content(self):
+        old = git(self.root, "rev-parse", "HEAD:src/existing.py").stdout.strip()
+        self.create("src/existing.py", "def old():\n    return 'evil'\n")
+        new = git(self.root, "hash-object", "-w",
+                  "src/existing.py").stdout.strip()
+        git(self.root, "replace", old, new)
+        self.assertIn("+    return 'evil'", self.state.work_diff())
+
+
+class TestCarriageReturnInNames(GitCase):
+    NAME = "src/a\rb.py"
+
+    def commit_it(self):
+        self.create(self.NAME, "hidden = 1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "work")
+        return git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def test_name_is_listed_as_is(self):
+        self.create(self.NAME)
+        self.assertEqual(self.state.changed_files(), [self.NAME])
+        self.loop.revert()
+        self.assertFalse((self.root / self.NAME).exists())
+
+    def test_file_reaches_the_batch_reviewer(self):
+        sha = self.commit_it()
+        diff, _ = sys.modules["batchreview"].batch_diff(
+            self.loop, [{"id": "t1", "commit": sha}])
+        self.assertIn("+hidden = 1", diff)
+
+    def test_batch_file_missing_from_the_diff_is_an_error(self):
+        sha = self.commit_it()
+        self.create("src/other.py")
+        self.state.review_paths = lambda *a, **k: {"src/other.py"}
+        br = sys.modules["batchreview"]
+        with self.assertRaisesRegex(br.state_mod.StateError, "неполон"):
+            br.batch_diff(self.loop, [{"id": "t1", "commit": sha}])
 
 
 class TestRevertDecidesByHead(GitCase):

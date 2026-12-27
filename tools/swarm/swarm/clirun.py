@@ -39,6 +39,8 @@ def _run_verdict(results: dict[str, str]) -> int:
     `_budget` объясняют, ПОЧЕМУ петля прервалась), затем состояние
     взятых задач.
     """
+    if "_git" in results:
+        return EXIT_NEEDS_HUMAN
     if results.get("_executor") == "unavailable":
         return EXIT_NO_EXECUTOR
     if results.get("_budget") == "exhausted" or "budget_stop" in results.values():

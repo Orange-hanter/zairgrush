@@ -10,6 +10,8 @@ import fnmatch
 import hashlib
 import os
 import pathlib
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -119,15 +121,87 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
                       tail=tail[:300])
     return ok, tail
 
-def git_meta(loop: LoopLike) -> dict[str, bytes | None]:
-    """Настройки репозитория, которыми можно спрятать работу из диффа, не
-    трогая дерева. --git-path: в linked worktree они лежат не в `.git/`."""
-    out: dict[str, bytes | None] = {}
-    for name in ("config", "config.worktree", "info/attributes"):
-        where = loop.sh(["git", "rev-parse", "--git-path", name]).stdout.strip()
-        path = pathlib.Path(loop.state.root) / where
-        out[name] = path.read_bytes() if path.is_file() else None
+# Только то, что меняет видимое в `status` и `diff`: весь конфиг целиком даёт
+# ложные нарушения (husky пишет core.hooksPath, `push -u` — branch.*).
+_VIEW_KEYS = re.compile(
+    r"(diff|filter|status)\..+|submodule\..+\.ignore|core\."
+    r"(attributesfile|excludesfile|quotepath|autocrlf|eol|filemode|ignorecase"
+    r"|worktree|untrackedcache|fsmonitor|symlinks|precomposeunicode"
+    r"|bigfilethreshold|checkstat|trustctime|sparsecheckout"
+    r"|sparsecheckoutcone)", re.IGNORECASE)
+
+GitMeta = dict[tuple[str, str, str], list[str]]
+
+def git_meta(loop: LoopLike) -> GitMeta:
+    """Настройки, которыми можно спрятать работу из диффа, не трогая дерева.
+
+    Ключ — ("config", файл, имя) или ("file", путь, ""). Конфиг читается
+    через git, чтобы раскрылись include; --git-path — в linked worktree
+    служебные файлы лежат не в `.git/`.
+    """
+    root = pathlib.Path(loop.state.root)
+    out: GitMeta = {}
+    fields = state_mod.git_z(root, "config", "--list", "-z", "--show-origin")
+    for origin, entry in zip(fields[::2], fields[1::2], strict=False):
+        name, sep, value = entry.partition("\n")
+        if _VIEW_KEYS.fullmatch(name):
+            key = ("config", origin.removeprefix("file:"), name)
+            out.setdefault(key, []).append(value if sep else "true")
+    files = [root / where for name in ("info/attributes", "info/exclude")
+             if (where := loop.sh(["git", "rev-parse", "--git-path",
+                                   name]).stdout.strip())]
+    xdg = pathlib.Path(os.environ.get("XDG_CONFIG_HOME")
+                       or pathlib.Path.home() / ".config") / "git"
+    for setting, default in (("core.attributesFile", "attributes"),
+                             ("core.excludesFile", "ignore")):
+        named = loop.sh(["git", "config", "--type=path", "--get",
+                         setting]).stdout.strip()
+        files.append(root / named if named else xdg / default)
+    for path in files:
+        if path.is_file():
+            out["file", str(path), ""] = [
+                path.read_bytes().decode(errors="surrogateescape")]
     return out
+
+def _restore_hint(loop: LoopLike, key: tuple[str, str, str],
+                  old: list[str] | None, number: int) -> str:
+    """Что изменилось, что было и какой командой вернуть."""
+    kind, where, name = key
+    target = shlex.quote(where)
+    if kind == "config":
+        cmd = f"git config --file {target}"
+        if old is None:
+            return f"{name} в {where}: не было; вернуть: {cmd} --unset-all {name}"
+        steps = [f"{cmd} --replace-all {name} {shlex.quote(old[0])}",
+                 *(f"{cmd} --add {name} {shlex.quote(v)}" for v in old[1:])]
+        return (f"{name} в {where}: было {', '.join(map(repr, old))}; "
+                f"вернуть: {' && '.join(steps)}")
+    if old is None:
+        return f"файл {where}: не было; вернуть: rm {target}"
+    copy = loop.state.dir / "log" / f"git-settings-{time.time_ns()}-{number}.orig"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(old[0].encode(errors="surrogateescape"))
+    return (f"файл {where}: было {old[0][:200]!r}; "
+            f"вернуть: cp {shlex.quote(str(copy))} {target}")
+
+def git_meta_drift(loop: LoopLike) -> str:
+    """Пусто, если настройки те же, что при старте прогона."""
+    before = loop.git_meta_before
+    if before is None:
+        return ""
+    try:
+        now = git_meta(loop)
+    except (OSError, state_mod.StateError) as e:
+        return f"настройки git после задачи не читаются: {e}"
+    changed = [k for k in sorted(before.keys() | now.keys())
+               if before.get(k) != now.get(k)]
+    if not changed:
+        return ""
+    return ("настройки git изменены во время прогона, ими можно спрятать работу "
+            "из диффа. Прогон остановлен; верните настройки до следующего "
+            "запуска (команды — из корня репозитория). "
+            + " | ".join(_restore_hint(loop, k, before.get(k), i)
+                         for i, k in enumerate(changed)))
 
 def integrity_check(loop: LoopLike) -> list[str]:
     """§6.1: неприкосновенность истории и состояния петли.
@@ -155,14 +229,9 @@ def integrity_check(loop: LoopLike) -> list[str]:
                    + (f" ({who})" if who else "")
                    + ". Коммитит только оркестратор; если коммит ваш —"
                      " задачу можно вернуть в очередь как есть")
-    if loop.git_meta_before is not None:
-        now = git_meta(loop)
-        changed = [n for n, v in now.items() if loop.git_meta_before.get(n) != v]
-        if changed:
-            bad.append("настройки git изменены во время задачи: "
-                       + ", ".join(changed)
-                       + ". Ими можно спрятать файлы из диффа; верните их "
-                         "до следующего запуска")
+    loop.git_tamper = git_meta_drift(loop)
+    if loop.git_tamper:
+        bad.append(loop.git_tamper)
     state_now = loop.state_fingerprint()
     if (loop.state_before and state_now is not None
             and state_now != loop.state_before):
@@ -194,7 +263,9 @@ def integrity_check(loop: LoopLike) -> list[str]:
     for marker, what in (("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
                          ("MERGE_HEAD", "merge"),
                          ("CHERRY_PICK_HEAD", "cherry-pick")):
-        if (pathlib.Path(loop.state.root) / ".git" / marker).exists():
+        # --git-path: в linked worktree `.git` — файл, маркеры не в нём.
+        where = loop.sh(["git", "rev-parse", "--git-path", marker]).stdout.strip()
+        if where and (pathlib.Path(loop.state.root) / where).exists():
             bad.append(f"репозиторий оставлен в состоянии {what}")
     return bad
 
@@ -359,10 +430,9 @@ def revert(loop: LoopLike) -> list[str]:
     # и checkout из индекса оставлял бы вместо него пустышку.
     in_head: set[str] = set()
     if loop.state.diff_base() == "HEAD":
-        listing = loop.sh(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD"])
-        # Пустой список из-за сбоя git означал бы «удалить всё изменённое».
-        listing.check_returncode()
-        in_head = set(listing.stdout.split("\0"))
+        # git_z падает на отказе: пустой список означал бы «удалить всё».
+        in_head = set(state_mod.git_z(loop.state.root, "ls-tree", "-r", "-z",
+                                      "--name-only", "HEAD"))
     # Сначала удаление: созданный файл может занимать место каталога из HEAD.
     for path in changed:
         if path in in_head:
