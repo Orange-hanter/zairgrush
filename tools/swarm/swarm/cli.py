@@ -655,6 +655,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="включая отвеченные")
     p.set_defaults(func=cmd_inbox)
 
+    from_stash_help = "продолжить работу задачи из её стэша"
+
     p = sub.add_parser("answer", help="ответить на вопрос петли")
     p.add_argument("qid", help="id вопроса из inbox (например q015)")
     p.add_argument("text", help="текст решения — попадёт исполнителю в новый раунд")
@@ -669,6 +671,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="файл лишь упомянут в объяснении, а не задан к правке",
     )
+    p.add_argument("--from-stash", action="store_true", help=from_stash_help)
     p.set_defaults(func=cmd_answer)
 
     p = sub.add_parser("policy", help="политики прогона")
@@ -693,6 +696,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="расширить границы задачи (можно повторять)",
     )
+    p.add_argument("--from-stash", action="store_true", help=from_stash_help)
     p.set_defaults(func=cmd_retry)
 
     p = sub.add_parser(

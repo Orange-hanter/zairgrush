@@ -184,6 +184,7 @@ class TestEveryEmittedKindIsNamed(unittest.TestCase):
         "batch_review_failed", "batch_fix_created", "acceptance_unmet",
         "acceptance_evidence_missing", "acceptance_undeclared",
         "executor_escalated", "review_fallback",
+        "stash_resumed", "stash_resume_failed",
         "open_major_blocks", "polish_round",
     ]
 
