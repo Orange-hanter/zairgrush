@@ -35,6 +35,7 @@ import board  # noqa: E402
 import closecheck  # noqa: E402
 import duel  # noqa: E402
 import engines  # noqa: E402 — константы движков/плеч, кругов импорта нет
+import findings as findings_mod  # noqa: E402
 import gitops  # noqa: E402
 import memory as memory_mod  # noqa: E402
 import obs  # noqa: E402
@@ -157,6 +158,7 @@ class Loop:
         self.pre_existing: set[str] = set()  # дерево до старта задачи
         self.run_dirt: set[str] = set()  # дерево до старта ПРОГОНА
         self.polish_rounds = 0
+        self.finding_rows: list[dict[str, Any]] = []
         self.head_before: str | None = None  # история до старта задачи
         self.state_before: str | None = None  # состояние петли до старта
         # Эталон — один на прогон: задача, ушедшая мимо проверки, не
@@ -691,6 +693,7 @@ class Loop:
     def _run_task(self, task: dict[str, Any]) -> str:
         tid = task["id"]
         self.polish_rounds = 0  # доводки по minor — счёт на задачу (RSF-011)
+        self.finding_rows = findings_mod.task_rows(self.state, tid)
         self.ui(f"=== {tid}: {task['title']}")
         self.state.set_status(tid, "in_progress")
         # Всё, что уже лежало в дереве, работой агента не является и

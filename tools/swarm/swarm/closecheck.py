@@ -182,8 +182,8 @@ def on_verdict(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
     result = _check_acceptance(loop, task, verdict, report, iteration)
     # Метка только наша: из ответа модели она отключала бы несходимость.
     result = {k: v for k, v in result.items() if k != "polish"}
-    records = ledger.update(
-        loop.state, task, result, suppressed, iteration, diff_sha,
+    records = loop.finding_rows = ledger.update(
+        loop.state, task, loop.finding_rows, result, suppressed, iteration, diff_sha,
         was_confirmation,
         (getattr(loop.agents, "last_tuning", None) or {}).get("model"))
     if result.get("verdict") != "approve":
@@ -262,7 +262,7 @@ def done_fields(loop: Any, task: dict[str, Any], verdict: dict[str, Any],
     """Поля закрытой задачи: открытые находки и отметки по пунктам."""
     del report  # подпись — точка расширения (FAC-011/012)
     fields: dict[str, Any] = {}
-    left = ledger.carry(loop.state, task)
+    left = ledger.carry(loop.state, task, loop.finding_rows)
     if left:
         fields["open_findings"] = [
             {k: r.get(k)

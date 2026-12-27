@@ -56,6 +56,12 @@ def _read(path: pathlib.Path) -> list[dict[str, Any]]:
     return rows
 
 
+def task_rows(state: Any, task_id: Any) -> list[dict[str, Any]]:
+    """Записи задачи с диска. Петля читает их один раз, до исполнителя:
+    файл ему доступен на запись, и дальше источник — память петли."""
+    return _read(state.dir / _rel(task_id))
+
+
 def load(state: Any) -> list[dict[str, Any]]:
     """Записи всех задач."""
     return [row for path in sorted((state.dir / "findings").glob("*.jsonl"))
@@ -74,11 +80,12 @@ def _write(state: Any, task_id: Any, rows: list[dict[str, Any]]) -> None:
         json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
 
 
-def update(state: Any, task: dict[str, Any], verdict: dict[str, Any],
+def update(state: Any, task: dict[str, Any], known: list[dict[str, Any]],
+           verdict: dict[str, Any],
            suppressed: list[dict[str, Any]], round_no: int, diff_sha: str,
            confirming: bool, model: str | None) -> list[dict[str, Any]]:
-    """Свести вердикт раунда с реестром задачи; вернуть все её записи."""
-    rows = {r["fid"]: r for r in _read(state.dir / _rel(task["id"]))}
+    """Свести вердикт раунда с записями задачи `known`; вернуть все."""
+    rows = {r["fid"]: dict(r) for r in known}
     seen: set[str] = set()
     raw = verdict.get("findings")
     for status, found in (("waived", suppressed),
@@ -90,6 +97,12 @@ def update(state: Any, task: dict[str, Any], verdict: dict[str, Any],
             seen.add(key)
             row = rows.setdefault(key, {"fid": key, "task": task["id"],
                                         "round": round_no})
+            severity = f.get("severity")
+            if (row.get("status") in OPEN and row.get("diff_sha") == diff_sha
+                    and row.get("severity") in SERIOUS
+                    and severity not in SERIOUS):
+                # Код тот же: смягчение — мнение, а не исправление.
+                f = {**f, "severity": row["severity"]}  # noqa: PLW2901
             row.update(
                 {k: f.get(k) for k in ("severity", "category", "file", "line",
                                        "issue", "suggestion", "confidence")},
@@ -97,6 +110,11 @@ def update(state: Any, task: dict[str, Any], verdict: dict[str, Any],
                 diff_sha=diff_sha)
             if isinstance(f.get("intent"), bool):
                 row["intent"] = f["intent"]
+    # Откат вернул код, на котором находка стояла: она снова открыта.
+    for key, row in rows.items():
+        if (key not in seen and row.get("status") == "fixed"
+                and row.get("diff_sha") == diff_sha):
+            row.update(status="open", closed_round=None)
     # Тот же дифф или подтверждение — разброс ревьюера, а не исправление.
     if not confirming and verdict.get("verdict") != "blocked":
         for key, row in rows.items():
@@ -108,9 +126,9 @@ def update(state: Any, task: dict[str, Any], verdict: dict[str, Any],
     return list(rows.values())
 
 
-def carry(state: Any, task: dict[str, Any]) -> list[dict[str, Any]]:
+def carry(state: Any, task: dict[str, Any],
+          rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Открытые находки закрываемой задачи уходят в carried."""
-    rows = _read(state.dir / _rel(task["id"]))
     left = [r for r in rows if r.get("status") in OPEN]
     if left:
         for r in left:

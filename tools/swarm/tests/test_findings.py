@@ -46,7 +46,7 @@ class Case(ReviewCase):
         self.git("checkout", "-q", "mod.py")
         self.head = self.git("rev-parse", "HEAD")
 
-    def run_task(self, *queue, same_diff=False, **config):
+    def run_task(self, *queue, same_diff=False, spoil=False, **config):
         self.state.save_tasks({"goal": "цель", "tasks": [dict(TASK)]})
         config = {"gate_command": ["true"], "confirmations": 1, **config}
         agents = self.agents(*queue, **config)
@@ -56,6 +56,9 @@ class Case(ReviewCase):
         def implement(task, feedback, iteration):
             self.feedback.append(feedback)
             self.seen.append((self.root / "mod.py").read_text())
+            if spoil:  # исполнителю каталог петли доступен на запись
+                for path in (self.state.dir / "findings").glob("*.jsonl"):
+                    path.unlink()
             value = 1 if same_diff else iteration
             (self.root / "mod.py").write_text(f"def f():\n    return {value}0\n")
             return {"status": "done", "summary": "готово"}
@@ -113,12 +116,28 @@ class TestLedger(Case):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
         self.assertEqual(self.journal("open_major_blocks")[0]["count"], 1)
 
+    def test_executor_cannot_erase_the_ledger(self):
+        major = finding("дыра", severity="major", category="correctness")
+        result = self.run_task(rework(major), approve(), same_diff=True,
+                               spoil=True)
+        self.assertEqual(result, "blocked")
+        self.assertEqual(self.ledger()["дыра"]["status"], "open")
+
+    def test_softer_severity_on_the_same_diff_is_not_a_fix(self):
+        major = finding("дыра", severity="major", category="correctness")
+        minor = finding("дыра", category="correctness")
+        self.assertEqual(self.run_task(rework(major), approve(minor),
+                                       same_diff=True), "blocked")
+        self.assertEqual(self.ledger()["дыра"]["severity"], "major")
+        # Код изменился — новая оценка действует.
+        self.assertEqual(self.run_task(rework(major), approve(minor)), "done")
+
     def test_suppressed_is_waived_and_blocked_closes_nothing(self):
         import findings as ledger
 
         def update(found, suppressed, round_no, sha, verdict="request_changes"):
             return {r["issue"]: r["status"] for r in ledger.update(
-                self.state, dict(TASK),
+                self.state, dict(TASK), ledger.task_rows(self.state, "t1"),
                 {"verdict": verdict, "findings": found}, suppressed,
                 round_no, sha, False, "m")}
 
@@ -127,12 +146,15 @@ class TestLedger(Case):
                          {"A": "waived", "B": "open"})
         self.assertEqual(update([], [], 3, "d1"), {"A": "waived", "B": "open"})
         self.assertEqual(update([], [], 4, "d3")["B"], "fixed")
+        # Откат к коду, на котором находка стояла, открывает её снова.
+        self.assertEqual(update([], [], 5, "d1")["B"], "open")
+        self.assertEqual(update([], [], 6, "d3")["B"], "fixed")
         self.assertEqual(update([finding("  b ")], [], 5, "d4")["  b "], "open")
 
     def test_hostile_id_and_broken_line(self):
         import findings as ledger
 
-        ledger.update(self.state, {"id": "../x"},
+        ledger.update(self.state, {"id": "../x"}, [],
                       {"verdict": "approve", "findings": [finding("A")]},
                       [], 1, "d", False, None)
         files = list((self.state.dir / "findings").glob("*.jsonl"))
