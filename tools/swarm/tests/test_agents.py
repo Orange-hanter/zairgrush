@@ -370,6 +370,16 @@ class TestReportExtraction(AgentsCase):
         r = self.agents._extract_report(stream)
         self.assertEqual(r["summary"], "настоящий")
 
+    def test_acceptance_marks_do_not_replace_the_report(self):
+        """У отметки приёмки свой `status`; отчёт — объект вокруг неё."""
+        report = {"status": "dispute", "summary": "s", "acceptance": [
+            {"id": "A1", "status": "met"}, {"id": "A2", "status": "not_met"}]}
+        for before, after in (("", ""), ('пример {"status": 1}\n', "\nГотово")):
+            with self.subTest(before=before):
+                stream = self._stream({"role": "assistant", "content":
+                                       before + json.dumps(report) + after})
+                self.assertEqual(self.agents._extract_report(stream), report)
+
     def test_object_without_status_ignored_in_text(self):
         stream = self._stream(
             {"role": "assistant", "content": 'Итог: {"summary": "без статуса"}'}
