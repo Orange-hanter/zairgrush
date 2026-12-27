@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE.parent / "swarm"))
 import agents as ag  # noqa: E402
 import driver  # noqa: E402
 import engines  # noqa: E402
+import executor  # noqa: E402
 import loop as lp  # noqa: E402
 import tester  # noqa: E402
 import unclear  # noqa: E402
@@ -131,6 +132,17 @@ class FakeBinary(RepoCase):
             f'cat "{self.bin}/out"; cat "{self.bin}/err" >&2\n'
             + ("exec sleep 30\n" if hang else f"exit {rc}\n"))
         script.chmod(0o755)
+
+    def test_config_dir_is_seeded_before_the_process(self):
+        self.binary()
+        agents = ag.Agents(self.state, config())
+        with executor.opencode_call(agents, "opencode", SLUG) as (start, _):
+            root = pathlib.Path(start["env"]["XDG_CONFIG_HOME"], "opencode")
+            self.assertTrue((root / "node_modules").is_dir())
+            self.assertIn("@opencode-ai/plugin",
+                          (root / "package-lock.json").read_text())
+            self.assertEqual(start["env"]["OPENCODE_TEST_HOME"],
+                             start["env"]["XDG_CONFIG_HOME"])
 
     def implement(self, **extra):
         agents = ag.Agents(self.state, config(**extra))
@@ -380,6 +392,7 @@ def real_run(server, model=SLUG):
             f"http://127.0.0.1:{server.server_port}/api/v1"
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "dummy"}):
             env = engines.opencode_env(cfg, SLUG, str(pathlib.Path(tmp, "xdg")))
+        engines.opencode_seed(str(pathlib.Path(tmp, "xdg")))
         dead = "http://127.0.0.1:9"      # всё, кроме фейка, наружу не выйдет
         env |= {"HOME": tmp, "HTTP_PROXY": dead, "HTTPS_PROXY": dead,
                 "NO_PROXY": "127.0.0.1", "OPENCODE_DISABLE_MODELS_FETCH": "1"}
@@ -413,6 +426,11 @@ class TestRealBinary(unittest.TestCase):
             self.assertEqual(body["model"], SLUG)
             self.assertEqual(body["provider"]["order"], ["x"])
             self.assertIs(body["provider"]["allow_fallbacks"], False)
+
+    def test_no_package_install_at_start(self):
+        with real_run(FakeOpenRouter()) as run:
+            run.collect(driver.extract_opencode_envelope)
+        self.assertNotIn("dependency install", "".join(run._err))
 
     def test_wrong_key_is_an_error_event_with_rc_0(self):
         with real_run(FakeOpenRouter(401)) as run:

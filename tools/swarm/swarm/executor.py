@@ -310,6 +310,7 @@ def opencode_call(
                                      ignore_cleanup_errors=True) as xdg:
         env = engines.opencode_env(agents.config, model, xdg)
         engines.check_opencode_version(env)
+        engines.opencode_seed(xdg)
         price = engines.openrouter_model(agents.config, model)["price"]
         yield (
             {"env": env, "stderr_event": agents.driver.opencode_stderr_error},
