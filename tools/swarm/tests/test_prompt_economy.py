@@ -28,7 +28,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 import pathlib
 import subprocess
 import sys
@@ -52,7 +51,8 @@ ag = _load("agents")
 
 def common_prefix(a, b):
     """Длина общего префикса — ровно то, что кэшируется."""
-    return len(os.path.commonprefix([a, b]))
+    diverged = (i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y)
+    return next(diverged, min(len(a), len(b)))
 
 
 # Фаза в двойнике состояния: `agents.review` объявляет, чем занята петля

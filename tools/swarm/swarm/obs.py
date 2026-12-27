@@ -135,7 +135,7 @@ class JsonlFormatter(logging.Formatter):
 
 
 def setup(swarm_dir: pathlib.Path | None = None, level: str | None = None,
-          *, force: bool = False) -> None:
+          *, force: bool = False, console: bool = True) -> None:
     """Настроить диагностику. Вызывается один раз на процесс.
 
     Идемпотентна намеренно: модули петли грузятся через importlib по
@@ -158,10 +158,12 @@ def setup(swarm_dir: pathlib.Path | None = None, level: str | None = None,
     # Человеку в терминал — только то, что требует внимания: петля и так
     # печатает свой ход через ui(), и дублировать его в stderr значит
     # утопить настоящие предупреждения в потоке нормальной работы.
-    console = logging.StreamHandler()
-    console.setLevel(logging.WARNING)
-    console.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
-    root.addHandler(console)
+    # `console=False` — для Tab-подсказки: её stderr уходит прямо в строку ввода.
+    if console:
+        stream = logging.StreamHandler()
+        stream.setLevel(logging.WARNING)
+        stream.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        root.addHandler(stream)
     if swarm_dir is not None:
         log_dir = pathlib.Path(swarm_dir) / "log"
         log_dir.mkdir(parents=True, exist_ok=True)

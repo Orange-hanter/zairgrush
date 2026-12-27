@@ -15,6 +15,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import pathlib
 import shutil
@@ -463,12 +464,17 @@ class TestNoTraceNoCrash(StandCase):
             raise RuntimeError("сломано")
 
         clitab.candidates = boom
+        # как в свежем процессе: иначе результат зависит от того, кто из
+        # соседних тестов уже настроил логгер
+        log = logging.getLogger("swarm")
+        handlers, log.handlers = log.handlers, []
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                 code = clitab.main(["__complete", "tasks", "--root", str(self.root)])
         finally:
             clitab.candidates = real
+            log.handlers = handlers
         self.assertEqual((code, buf.getvalue()), (0, ""))
 
     def test_wrapper_routes_complete_past_cli(self):
