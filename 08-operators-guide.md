@@ -2,7 +2,7 @@
 title: "ZeusLogic — Рой агентов: руководство оператора"
 type: guide
 status: draft
-version: 0.43
+version: 0.44
 created: 2026-08-09
 updated: 2026-12-28
 related:
@@ -1435,6 +1435,12 @@ swarm --root . impact <symbol>      # кто зовёт символ перед 
 §1 — оно не формальность.
 
 ## Журнал изменений
+
+### v0.44 (2026-12-28)
+
+- «Ступени исполнителя и запасная модель ревью» в §3: ключи
+  `executor_ladder`, `ladder_rounds`, `review_fallback_model`; отказ 401/403 —
+  «модель недоступна» (RSF-004).
 
 ### v0.43 (2026-12-28)
 
