@@ -41,6 +41,7 @@ import obs  # noqa: E402
 import parsing as parsing_mod  # noqa: E402
 import state as state_mod  # noqa: E402
 import triage  # noqa: E402
+import vocab  # noqa: E402
 from verdicts import apply_policies, classify_findings  # noqa: E402
 
 if TYPE_CHECKING:
@@ -296,7 +297,8 @@ def review(loop: LoopLike, milestone: str) -> str:
         # HEAD красный после закоммиченных задач — судить пакет поверх
         # красного сьюта нельзя, и чья это поломка, ревью не скажет.
         loop.state.log("batch_review_failed", milestone=milestone, tasks=ids,
-                       why="gate_red", tail=(tail or "")[-300:])
+                       why="gate_red", tail=(tail or "")[-300:],
+                       **vocab.lane_field(tail))
         loop.ui(f"    ПАКЕТ {milestone}: гейт на HEAD красный — ревью отложено")
         return "failed"
     loop.ui(f"=== пакет {milestone}: {len(ids)} задач, {files} ф., "

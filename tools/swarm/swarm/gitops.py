@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import itertools
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +25,8 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote as boundarynote_mod  # noqa: E402
+import helpers  # noqa: E402
+import pathsafe  # noqa: E402
 import state as state_mod  # noqa: E402
 
 if TYPE_CHECKING:
@@ -34,7 +38,8 @@ def sh(loop: LoopLike, cmd: list[str],
         # check=False намеренно: `sh` — общий раннер, и КАЖДЫЙ вызывающий
         # смотрит returncode сам (ветвление по коду — суть половины
         # проверок петли). Исключение здесь лишило бы их этой ветки.
-    return subprocess.run(cmd, capture_output=True, text=True,
+    # Вывод тестов не обязан быть utf-8: заменять, а не ронять задачу.
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
                           cwd=loop.state.root, timeout=timeout,
                           check=False)
 
@@ -83,6 +88,130 @@ def tree_key(loop: LoopLike, cmd: list[str]) -> str | None:
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+LANE_KEYS = frozenset({"name", "command", "when", "paths", "timeout"})
+
+
+def _strings(value: Any) -> bool:
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(x, str) for x in value))
+
+
+def lanes_error(lanes: Any) -> str | None:
+    """Что не так с `[[gate_lanes]]`; None — форма верна."""
+    if not isinstance(lanes, list):
+        return "gate_lanes — массив таблиц [[gate_lanes]]"
+    seen: set[str] = set()
+    for i, lane in enumerate(lanes, 1):
+        if not isinstance(lane, dict):
+            return f"gate_lanes №{i}: не таблица"
+        name = lane.get("name")
+        # "main" занято: так в метриках называется gate_command.
+        if (not isinstance(name, str) or name == "main"
+                or not re.fullmatch(r"[a-z0-9-]+", name)):
+            return f"gate_lanes №{i}: name обязателен, [a-z0-9-], не «main»"
+        where = f"gate_lanes «{name}»"
+        if name in seen:
+            return f"{where}: дубликат name"
+        seen.add(name)
+        unknown = sorted(set(lane) - LANE_KEYS)
+        if unknown:
+            return f"{where}: незнакомые ключи ({', '.join(unknown)})"
+        if not _strings(lane.get("command")):
+            return f"{where}: command — непустой список аргументов"
+        when = lane.get("when", "paths")
+        if when not in ("paths", "always"):
+            return f"{where}: when = {when!r}, допустимо paths или always"
+        if (when == "paths" or "paths" in lane) and not _strings(lane.get("paths")):
+            return f"{where}: paths — непустой список glob (when = paths)"
+        limit = lane.get("timeout", 1)
+        if type(limit) not in (int, float) or limit <= 0:
+            return f"{where}: timeout — положительное число секунд"
+    return None
+
+
+def _may_overlap(path: str, pattern: str) -> bool:
+    """Может ли путь задачи или диффа попасть под glob лейна.
+
+    Путь задачи сам бывает glob-ом. Тогда сравниваются литеральные начала
+    до первого спецсимвола: в сомнении лейн запускается.
+    """
+    if not any(c in path for c in "*?["):
+        return fnmatch.fnmatch(path, pattern)
+    a, b = (re.split(r"[*?\[]", s, maxsplit=1)[0] for s in (path, pattern))
+    return a.startswith(b) or b.startswith(a)
+
+
+def selected_lanes(loop: LoopLike, task: dict[str, Any]) -> list[dict[str, Any]]:
+    lanes = loop.config.get("gate_lanes") or []
+    if not lanes:
+        return []
+    paths = [str(p) for p in task.get("paths") or []]
+    # Переименование git отдаёт строкой «старый -> новый»: важны оба.
+    paths += [p for line in loop.state.changed_files()
+              for p in line.split(" -> ") if not state_mod.owned_by_loop(p)]
+    return [lane for lane in lanes
+            if lane.get("when") == "always"
+            or any(_may_overlap(p, g) for p in paths for g in lane["paths"])]
+
+
+LOG_CAP = 2 * 1024 * 1024
+EXCERPT_CAP = 4000
+_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)")
+_ERROR_LINE = re.compile(
+    r"FAIL|Error|error\[|●|✕|panicked|Traceback|can't resolve|Cannot find")
+
+
+def _text(value: str | bytes | None) -> str:
+    # TimeoutExpired отдаёт частичный вывод байтами даже в text-режиме.
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value or ""
+
+
+def _write_log(loop: LoopLike, tid: Any, output: str) -> tuple[str, bool]:
+    """Полный вывод красного прогона без секретов; (путь от корня, обрезан ли)."""
+    data = output.encode("utf-8")
+    cut = len(data) > LOG_CAP
+    if cut:
+        half = LOG_CAP // 2
+        mark = f"\n[... обрезано: {len(data) - LOG_CAP} байт из середины ...]\n"
+        data = data[:half] + mark.encode() + data[-half:]
+    for n in itertools.count(1):
+        path = (loop.state.dir / "log"
+                / f"{pathsafe.safe_filename(tid)}-gate-{n}.log")
+        try:
+            with path.open("xb") as f:
+                f.write(data)
+        except FileExistsError:
+            continue
+        break
+    return path.relative_to(loop.state.root).as_posix(), cut
+
+
+def _excerpt(output: str, header: list[str], footer: str) -> tuple[str, str]:
+    """Выдержка для исполнителя и первая строка ошибки."""
+    lines = [line[:300] for line in output.strip().splitlines()]
+    hits: list[int] = []
+    seen: set[str] = set()
+    for i, line in enumerate(lines):
+        if len(hits) < 40 and line not in seen and _ERROR_LINE.search(line):
+            seen.add(line)
+            hits.append(i)
+    last = range(max(0, len(lines) - 10), len(lines))
+    around = {j for i in hits for j in (i - 1, i, i + 1) if 0 <= j < len(lines)}
+    tail = [lines[j] for j in last]
+    # Концу вывода и пути к логу место гарантировано, совпадениям — остаток.
+    room = EXCERPT_CAP - len("\n".join([*header, *tail, footer]))
+    picked: list[str] = []
+    for j in sorted(around - set(last)):
+        room -= len(lines[j]) + 1
+        if room < 0:
+            break
+        picked.append(lines[j])
+    error = lines[hits[0]] if hits else (lines[-1] if lines else "")
+    return "\n".join([*header, *picked, *tail, footer]), error
+
+
 def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
     cmd = loop.config.get("gate_command") or [
         "python3", "-m", "unittest", "discover", "-s", "tests", "-t", "."]
@@ -96,27 +225,65 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
     # новая попытка, а не справка. Кэш сбрасывает запуск исполнителя
     # (Loop._implement_with_quota_wait): он волен менять и игнорируемые
     # файлы, которых отпечаток не видит.
+    lanes = selected_lanes(loop, task)
     reuse = bool(loop.config.get("gate_reuse", True))
-    key = tree_key(loop, cmd) if reuse else None
+    # Команды выбранных лейнов — часть отпечатка: зелёный без лейна не
+    # годится там, где лейн выбран.
+    checked = [*cmd, *(a for lane in lanes
+                       for a in ("[lane]", lane["name"], *lane["command"]))]
+    key = tree_key(loop, checked) if reuse else None
     if key is not None and key == loop.gate_green:
-        loop.state.metric(task=task["id"], phase="gate", ok=True, reused=True,
-                          dur_s=0.0, tail="")
+        loop.state.metric(task=task["id"], phase="gate", lane="main", ok=True,
+                          reused=True, dur_s=0.0, tail="")
         return True, loop.gate_green_tail
-    # Отметка о настоящем (state.phase): полный сьют идёт минутами, и
-    # без неё доска весь гейт показывает последний завершённый раунд.
-    t0 = time.monotonic()
-    with loop.state.phase("gate", task["id"]):
-        r = loop.sh(cmd, timeout=int(loop.config.get("gate_timeout", 900)))
-    # Длительность пишется наравне с исполнителем и ревью: без неё доска
-    # рисовала гейт засечкой, и минуты сьюта выглядели пустотой на шкале.
-    dur = round(time.monotonic() - t0, 1)
-    tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-3:])
-    ok = r.returncode == 0
+    limit = int(loop.config.get("gate_timeout", 900))
+    steps = [("main", cmd, limit)]
+    steps += [(lane["name"], lane["command"], lane.get("timeout", limit))
+              for lane in lanes]
+    green_tail = ""
+    for name, argv, timeout in steps:
+        # Отметка о настоящем (state.phase): полный сьют идёт минутами, и
+        # без неё доска весь гейт показывает последний завершённый раунд.
+        t0 = time.monotonic()
+        expired = None
+        with loop.state.phase("gate", task["id"]):
+            try:
+                r = loop.sh(argv, timeout=timeout)
+                output, ok = r.stdout + r.stderr, r.returncode == 0
+            except subprocess.TimeoutExpired as e:
+                expired, ok = e, False
+                output = _text(e.stdout) + _text(e.stderr)
+        # Длительность пишется наравне с исполнителем и ревью: без неё доска
+        # рисовала гейт засечкой, и минуты сьюта выглядели пустотой на шкале.
+        dur = round(time.monotonic() - t0, 1)
+        tail = "\n".join(output.strip().splitlines()[-3:])
+        red: dict[str, Any] = {}
+        if not ok:
+            # Путь к логу получает исполнитель, а он отправит прочитанное
+            # стороннему модельному API: секреты вычищаются и на диске. До
+            # обрезки и построчного отбора: ключ PEM занимает много строк.
+            output = helpers.scrub(_ANSI.sub("", output))
+            log, cut = _write_log(loop, task["id"], output)
+            header = [f"[lane {name}]"] if name != "main" else []
+            if expired:
+                header.append(f"[таймаут: команда убита через {timeout} с]")
+            footer = f"полный лог: {log}" + (
+                " (обрезан: середина вырезана)" if cut else "")
+            tail, error = _excerpt(output, header, footer)
+            red = {"log": log, "excerpt": tail[:1500], "error": error,
+                   "truncated": cut}
+        loop.state.metric(task=task["id"], phase="gate", lane=name, ok=ok, **red,
+                          dur_s=dur, tail=tail[:300])
+        if not ok:
+            if expired:
+                # Исход задачи прежний: исключение разбирает Loop.run.
+                raise expired
+            break
+        if name == "main":
+            green_tail = tail
     loop.gate_green = key if ok else None
-    loop.gate_green_tail = tail if ok else ""
-    loop.state.metric(task=task["id"], phase="gate", ok=ok, dur_s=dur,
-                      tail=tail[:300])
-    return ok, tail
+    loop.gate_green_tail = green_tail if ok else ""
+    return ok, green_tail if ok else tail
 
 def integrity_check(loop: LoopLike) -> list[str]:
     """§6.1: неприкосновенность истории и состояния петли.

@@ -207,6 +207,20 @@ def _round_label(stem: Any) -> str:
 
 
 
+def _print_red_gate(vocab: Any, root: str, tid: str) -> None:
+    """Выдержка и путь к логу последнего красного гейта (и baseline)."""
+    path = pathlib.Path(root) / ".swarm" / "metrics.jsonl"
+    rows = cli.load_mod("reviewcycle").gate_rows(path, tid)
+    red = next((r for r in reversed(rows) if r.get("excerpt")), None)
+    if red is None:
+        return
+    lane = vocab.lane_label(red.get("lane"))
+    print("\nпоследний красный гейт" + (f" ({lane})" if lane else "") + ":")
+    for line in str(red["excerpt"]).splitlines():
+        print(f"  {line}")
+    print(f"полный лог: {red.get('log')}")
+
+
 def _explain(task: dict[str, Any], root: str) -> None:
     """Разбор одной задачи: почему она в этом состоянии и что дальше."""
     vocab = cli.load_mod("vocab")
@@ -236,6 +250,9 @@ def _explain(task: dict[str, Any], root: str) -> None:
                   if isinstance(r.get("findings"), int)]
         if len(counts) > 1:
             print("  " + _read_trend(counts))
+
+    if task.get("status") != "done":
+        _print_red_gate(vocab, root, str(task["id"]))
 
     # Пурист нашёл развилки ДО работы и намеренно их не закрыл (E14):
     # решать их — человеку, исполнитель лишь обязан назвать свой выбор в
