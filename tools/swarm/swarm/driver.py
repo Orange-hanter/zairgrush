@@ -16,7 +16,9 @@
   принимает конечный автомат.
 """
 import contextlib
+import hashlib
 import json
+import os
 import pathlib
 import queue
 import subprocess
@@ -147,6 +149,101 @@ def extract_result_envelope(stream: str) -> dict[str, Any] | None:
     return None
 
 
+def parse_opencode(line: str) -> Event | None:
+    """`opencode run --format json` -> Event (форма — tests/fixtures/opencode)."""
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict):
+        return None
+    kind = ev.get("type")
+    if kind == "error":
+        err = _dict(ev.get("error"))
+        data = _dict(err.get("data"))
+        return Event(ERROR, {"reason": "api_error",
+                             "statusCode": data.get("statusCode"),
+                             "retryable": bool(data.get("isRetryable")),
+                             "message": f"{err.get('name')}: {data.get('message')}"})
+    part = _dict(ev.get("part"))
+    if kind == "text":
+        return Event(TEXT, {"content": str(part.get("text") or "")})
+    if kind == "tool_use":
+        args = json.dumps(_dict(part.get("state")).get("input"), sort_keys=True)
+        name = str(part.get("tool"))
+        digest = hashlib.sha256(args.encode()).hexdigest()
+        return Event(TOOL_CALL, {"tools": [name], "call": f"{name}:{digest}"})
+    if kind == "step_finish" and isinstance(part.get("tokens"), dict):
+        raw = part["tokens"]
+        cache = _dict(raw.get("cache"))
+        return Event(USAGE, {"tokens": {
+            "input": _count(raw.get("input")),
+            "output": _count(raw.get("output")),
+            "reasoning": _count(raw.get("reasoning")),
+            "cache_read": _count(cache.get("read")),
+            "cache_write": _count(cache.get("write")),
+        }})
+    return None
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) else 0
+
+
+def extract_opencode_envelope(stream: str) -> dict[str, Any]:
+    """Итог потока: последний текст после последнего tool_use, сумма токенов
+    по шагам (None — ни одного шага с токенами) и первая ошибка."""
+    text = ""
+    tokens: dict[str, int] | None = None
+    error: dict[str, Any] | None = None
+    for line in stream.splitlines():
+        ev = parse_opencode(line)
+        if ev is None:
+            continue
+        if ev.kind == TEXT:
+            text = ev.payload["content"]
+        elif ev.kind == TOOL_CALL:
+            text = ""
+        elif ev.kind == USAGE:
+            tokens = tokens or {}
+            for key, value in ev.payload["tokens"].items():
+                tokens[key] = tokens.get(key, 0) + value
+        elif ev.kind == ERROR and error is None:
+            error = ev.payload
+    return {"text": text, "tokens": tokens, "error": error}
+
+
+def opencode_stderr_error(line: str) -> str | None:
+    """Отказ провайдера из лога OpenCode -> строка-событие потока.
+
+    429/5xx/обрыв связи OpenCode повторяет сам и бесконечно, не печатая в
+    stdout ничего. Окончательный отказ обычно есть и в stdout, но не всегда
+    (проба: каталог с негодным `.git` — пустой stdout при коде 0), поэтому
+    берётся любой ответ с HTTP-кодом. JSON разбирается, а не ищется
+    регуляркой: в той же строке
+    лежит тело запроса с промптом.
+    """
+    head, sep, tail = line.partition(" error=")
+    if not (sep and head.startswith("ERROR ") and " service=llm " in head):
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(tail)
+    except ValueError:
+        return None
+    err = _dict(_dict(obj).get("error"))
+    if not (err.get("isRetryable") or err.get("statusCode")):
+        return None
+    data = {"statusCode": err.get("statusCode"),
+            "isRetryable": bool(err.get("isRetryable")),
+            "message": str(err.get("responseBody") or err.get("message") or "")[:500]}
+    return json.dumps({"type": "error", "error": {
+        "name": str(err.get("name")), "data": data}}) + "\n"
+
+
 def last_structured_output(stream: str) -> dict[str, Any] | None:
     """Аргумент ПОСЛЕДНЕГО вызова инструмента StructuredOutput в потоке.
 
@@ -180,8 +277,11 @@ class Run:
     def __init__(self, cmd: list[str], cwd: str | pathlib.Path,
                  parser: Callable[[str], Event | None],
                  silence_timeout: float, wall_clock_cap: float,
-                 stdin_text: str | None = None) -> None:
+                 stdin_text: str | None = None,
+                 env: dict[str, str] | None = None,
+                 stderr_event: Callable[[str], str | None] | None = None) -> None:
         self.cmd = cmd
+        self.stderr_event = stderr_event
         self.parser = parser
         self.silence_timeout = silence_timeout
         self.wall_clock_cap = wall_clock_cap
@@ -200,6 +300,7 @@ class Run:
         # не пользуется.
         self.proc = subprocess.Popen(
             cmd, cwd=cwd,
+            env={**os.environ, **env} if env else None,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -212,7 +313,6 @@ class Run:
             ).start()
         self._err: list[str] = []
         self._reader = threading.Thread(target=self._pump, daemon=True)
-        self._reader.start()
         # stderr обязан вычитываться ПАРАЛЛЕЛЬНО, а не после завершения.
         # Kimi шлёт туда thinking и прогресс: на ~64 КБ (размер буфера
         # канала) процесс блокируется на записи, драйвер видит тишину и
@@ -220,6 +320,7 @@ class Run:
         # задачах приёмки это не проявлялось.
         self._err_reader = threading.Thread(target=self._drain_err, daemon=True)
         self._err_reader.start()
+        self._reader.start()
 
     def _feed(self, text: str) -> None:
         """Запись промпта в stdin процесса. Падение канала (агент умер,
@@ -243,6 +344,9 @@ class Run:
             for line in self.proc.stdout or ():
                 self._q.put(line)
         finally:
+            if self.stderr_event:
+                # События из stderr обязаны встать в очередь до конца потока.
+                self._err_reader.join(timeout=5)
             self._q.put(None)          # сигнал конца потока
 
     def _drain_err(self) -> None:
@@ -250,6 +354,9 @@ class Run:
         try:
             for line in self.proc.stderr or ():
                 self._err.append(line)
+                synthetic = self.stderr_event(line) if self.stderr_event else None
+                if synthetic:
+                    self._q.put(synthetic)
                 # stderr — тоже признак жизни: агент думает вслух
                 self._last_activity = time.time()
                 if len(self._err) > 2000:
@@ -320,11 +427,13 @@ class Run:
 
     def collect(self,
                 extract_report: Callable[[str], dict[str, Any] | None],
+                stop_when: Callable[[Event], str | None] | None = None,
                 ) -> RunResult:
         """Прогнать поток до конца и собрать результат.
 
         `events` считает только АКТИВНОСТЬ агента (см. ACTIVITY): по этому
         числу петля отличает «работал и упал» от «не смог начать».
+        `stop_when` видит каждое событие; вернул причину — процесс убит.
         """
         count = 0
         reason = "done"
@@ -333,6 +442,13 @@ class Run:
                 count += 1
             if ev.kind == ERROR:
                 reason = ev.payload.get("reason", "error")
+                if reason == "api_error":     # событие агента: он ещё жив
+                    self.kill()
+                break
+            stopped = stop_when(ev) if stop_when else None
+            if stopped:
+                reason = stopped
+                self.kill()
                 break
         self._close_pipes()
         report = extract_report("".join(self._lines))
@@ -371,6 +487,9 @@ class AgentDriver:
 
     def start(self, cmd: list[str],
               parser: Callable[[str], Event | None] = parse_kimi,
-              stdin_text: str | None = None) -> Run:
+              stdin_text: str | None = None,
+              env: dict[str, str] | None = None,
+              stderr_event: Callable[[str], str | None] | None = None) -> Run:
         return Run(cmd, self.cwd, parser, self.silence_timeout,
-                   self.wall_clock_cap, stdin_text=stdin_text)
+                   self.wall_clock_cap, stdin_text=stdin_text, env=env,
+                   stderr_event=stderr_event)

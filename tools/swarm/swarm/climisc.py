@@ -171,6 +171,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             True,
         ),
         ("git", ["git", "--version"], "обязателен", True),
+        ("opencode", ["opencode", "--version"], exec_hint, engine == "opencode"),
     ):
         exe = shutil.which(name)
         if not exe:
@@ -187,6 +188,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
             continue
         _probe_version(checks, name, probe, exe, needed, launch_red=True)
+        if name == "opencode" and needed and eng_mod is not None:
+            try:
+                eng_mod.check_opencode_version()
+            except ValueError as e:
+                checks.append((False, "версия opencode", str(e)))
 
     # zcode часто не в PATH: доктор зовёт бандл ZCode.app через zcode_cmd,
     # а не which("zcode"). Иначе стенд с установленным клиентом получал бы

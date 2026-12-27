@@ -193,6 +193,8 @@ def find(agents: AgentsLike, task: dict[str, Any], goal: str) -> dict[str, Any] 
         prefix, override_model = engines.split_model(override)
         engine, model = prefix or engine, override_model
     kind = engines.run_kind(engine)
+    if kind == "opencode":
+        raise engines.EngineError("роль пуриста не поддерживает движок opencode")
     text = prompt(task, goal)
     schema = ""
     if kind == "claude":
