@@ -107,6 +107,18 @@ def repo_map(stand: str | pathlib.Path) -> tuple[str, str]:
     return "\n".join(files), " ".join(tail)
 
 
+# Одно правило на оба промпта: replan сужает приёмку так же легко, как plan.
+SOURCE_RULE = """\
+- External task source: if the goal, or the task being replanned, refers to an
+  external source of tasks with acceptance criteria, every task MUST carry
+  `source_ref` (the task id in that source, e.g. "PBR-006"). Every acceptance
+  item of the source MUST end up either in `acceptance` (verbatim or made more
+  precise) or in `dropped_acceptance` as {"text": <the source item verbatim>,
+  "reason": <why it is dropped, at least 10 characters>}, never in both. Never
+  omit an item silently. An `update` replaces `dropped_acceptance` as a whole,
+  so resend the items that stay dropped."""
+
+
 def plan_prompt(goal: str, tasks: list[dict[str, Any]], files: str,
                 suite: str, memory: str = "") -> str:
     # Память (E9): уроки прошлых прогонов — сразу после цели, до
@@ -181,6 +193,7 @@ def plan_prompt(goal: str, tasks: list[dict[str, Any]], files: str,
   прямо объяснить, почему критерий не проверяется тестом — такие задачи
   несут тесты по определению, и acceptance без ссылки на тест непроверяем
   механически.
+{SOURCE_RULE}
 
 В поле analysis сначала рассуждай, потом формируй ops.
 """
@@ -233,6 +246,8 @@ acceptance обязательны, deps без циклов, id уникальн
 скелета и задаёт `executor_model`; каждый критерий приёмки задачи типа
 feature-tests и задачи-заливки называет доказывающий тест
 (`module::test_name`) либо прямо объясняет, почему он не тестируем.
+
+{SOURCE_RULE}
 
 В поле analysis объясни, кто прав в споре и почему план оказался устаревшим.
 """
@@ -443,6 +458,50 @@ def _skeleton_errors(t: dict[str, Any]) -> list[str]:
     if fs is not None and not isinstance(fs, bool):
         errs.append("frozen_signatures должен быть bool")
     return errs
+
+
+def norm_item(text: object) -> str:
+    """Пункт приёмки для сравнения: без различий в пробелах и регистре."""
+    return " ".join(str(text).split()).casefold()
+
+
+def _dropped_errors(t: dict[str, Any]) -> list[str]:
+    """Отброшенные пункты приёмки источника: названы источник и причина,
+    и пункт не числится одновременно принятым."""
+    dropped = t.get("dropped_acceptance")
+    ref = t.get("source_ref")
+    errs = []
+    if ref is not None and not isinstance(ref, str):
+        errs.append("source_ref должен быть строкой")
+    if dropped is None:
+        return errs
+    if not isinstance(dropped, list):
+        return [*errs, "dropped_acceptance не список"]
+    if dropped and not str(ref or "").strip():
+        errs.append("dropped_acceptance без source_ref")
+    acceptance = t.get("acceptance")
+    kept = ({norm_item(a) for a in acceptance}
+            if isinstance(acceptance, list) else set())
+    for item in dropped:
+        text = item.get("text") if isinstance(item, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            errs.append("dropped_acceptance: пункт без text")
+            continue
+        reason = item.get("reason")
+        if not isinstance(reason, str) or len(reason.strip()) < 10:
+            errs.append(f"dropped_acceptance: пустой или короткий reason "
+                        f"(нужно от 10 символов) у пункта {text!r}")
+        if norm_item(text) in kept:
+            errs.append(f"dropped_acceptance дублирует пункт acceptance: "
+                        f"{text!r}")
+    return errs
+
+
+def dropped_lines(t: dict[str, Any]) -> list[str]:
+    """Строки «отброшено» под задачей в выводе плана."""
+    return [f"отброшено: {' '.join(d['text'].split())} — "
+            f"{' '.join(d['reason'].split())}"
+            for d in t.get("dropped_acceptance") or []]
 
 
 # Типы, которые НЕСУТ тесты по определению: feature-tests пишет их сама, а
@@ -826,6 +885,7 @@ def validate_plan_diff(diff: dict[str, Any] | None,
             if _bad_deps(t):
                 errs.append(f"{where}: deps не список строк")
             errs.extend(f"{where}: {e}" for e in _skeleton_errors(t))
+            errs.extend(f"{where}: {e}" for e in _dropped_errors(t))
             if _missing_ac_ref(t):
                 errs.append(f"{where}: ни один acceptance не называет "
                             f"проверяющий тест (module::test_name) — тип "
@@ -859,6 +919,12 @@ def validate_plan_diff(diff: dict[str, Any] | None,
                 if _bad_deps(t):
                     errs.append(f"{where}: deps не список строк")
                 errs.extend(f"{where}: {e}" for e in _skeleton_errors(t))
+                # Проверяется итог слияния: source_ref мог прийти раньше, а
+                # новая acceptance — вернуть ранее отброшенный пункт.
+                if {"source_ref", "dropped_acceptance", "acceptance"} & set(t):
+                    old = next((x for x in tasks if x["id"] == tid), {})
+                    errs.extend(f"{where}: {e}"
+                                for e in _dropped_errors({**old, **t}))
                 if _missing_ac_ref(t):
                     errs.append(f"{where}: ни один acceptance не называет "
                                 f"проверяющий тест (module::test_name) — тип "

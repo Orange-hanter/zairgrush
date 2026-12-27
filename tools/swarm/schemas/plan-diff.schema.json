@@ -22,6 +22,19 @@
               "test_module": {"type": "string"},
               "spec": {"type": "string"},
               "acceptance": {"type": "array", "items": {"type": "string"}},
+              "source_ref": {"type": "string"},
+              "dropped_acceptance": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "text": {"type": "string", "minLength": 1},
+                    "reason": {"type": "string", "minLength": 10}
+                  },
+                  "required": ["text", "reason"],
+                  "additionalProperties": false
+                }
+              },
               "deps": {"type": "array", "items": {"type": "string"}},
               "status": {"type": "string", "enum": ["pending", "blocked"]},
               "executor_model": {"type": "string"},

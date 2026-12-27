@@ -674,6 +674,8 @@ def build_parser() -> argparse.ArgumentParser:
     tp.add_argument("--dep", action="append", default=[],
                     help="id задачи-предшественника (можно повторять)")
     tp.add_argument("--milestone", help="привязка к репланингу (§5.4)")
+    tp.add_argument("--source-ref",
+                    help="id задачи во внешнем источнике, напр. PBR-006")
     tp = task_sub.add_parser("split", help="расщепить задачу на части")
     tp.add_argument("id", help="id расщепляемой задачи")
     tp.add_argument("--part", action="append", required=True,

@@ -621,6 +621,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         task_body = op.get("task") or {}
         print(f"  {op['op']:6} {op['id']}  {task_body.get('title', '')[:60]}")
         print(f"         reason: {op['reason'][:150]}")
+        for line in planner.dropped_lines(task_body):
+            print(f"         {line}")
         # Спутники границы — совет, а не запрет (§3.1.1). На PILOT-1 семь
         # споров из семи были признаны: граница ставилась неверно, и
         # каждый спор стоил раунда плюс ожидания человека. Здесь это
