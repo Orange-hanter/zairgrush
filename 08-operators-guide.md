@@ -2,7 +2,7 @@
 title: "ZeusLogic — Рой агентов: руководство оператора"
 type: guide
 status: draft
-version: 0.44
+version: 0.45
 created: 2026-08-09
 updated: 2026-12-28
 related:
@@ -1451,6 +1451,12 @@ swarm --root . impact <symbol>      # кто зовёт символ перед 
 §1 — оно не формальность.
 
 ## Журнал изменений
+
+### v0.45 (2026-12-28)
+
+- «Восстановление работы из stash» в §4: `swarm retry <id> --from-stash` и
+  `swarm answer <qid> … --from-stash` продолжают работу задачи из её стэша;
+  при отказе задача уходит в `blocked` (`stash_conflict`) (RSF-017).
 
 ### v0.44 (2026-12-28)
 
