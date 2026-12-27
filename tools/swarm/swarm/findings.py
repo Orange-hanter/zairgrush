@@ -1,0 +1,119 @@
+"""Реестр находок задачи (RSF-011): `.swarm/findings/<task>.jsonl`.
+
+Без него неисправленные находки одобренной задачи остаются только в сырых
+вердиктах. Сопоставление — по fid, без модели: переформулированная находка
+закроет старую запись и откроет новую, число открытых при этом верно.
+"""
+import hashlib
+import json
+import logging
+import pathlib
+import sys
+from typing import Any
+
+_HERE = str(pathlib.Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import pathsafe  # noqa: E402 — каталог добавлен строкой выше
+import state as state_mod  # noqa: E402
+
+log = logging.getLogger(__name__)
+
+OPEN = ("open", "carried")
+SERIOUS = ("blocker", "major")
+
+
+def fid(finding: dict[str, Any]) -> str:
+    key = "\0".join(
+        " ".join(str(finding.get(k) or "").lower().split())
+        for k in ("file", "category", "issue"))
+    return hashlib.sha1(key.encode("utf-8"), usedforsecurity=False
+                        ).hexdigest()[:10]
+
+
+def _rel(task_id: Any) -> str:
+    name = pathsafe.safe_filename(task_id)
+    if name != str(task_id):
+        # 'a/b' и 'a_b' не должны делить один реестр.
+        name += "-" + pathsafe.short_digest(task_id)
+    return f"findings/{name}.jsonl"
+
+
+def _read(path: pathlib.Path) -> list[dict[str, Any]]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    rows = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(row, dict) and isinstance(row.get("fid"), str):
+            rows.append(row)
+    return rows
+
+
+def load(state: Any) -> list[dict[str, Any]]:
+    """Записи всех задач."""
+    return [row for path in sorted((state.dir / "findings").glob("*.jsonl"))
+            for row in _read(path)]
+
+
+def _write(state: Any, task_id: Any, rows: list[dict[str, Any]]) -> None:
+    rel = _rel(task_id)
+    if pathsafe.escapes_root(state.dir, rel):
+        log.warning("реестр находок не записан: путь выходит за пределы "
+                    "каталога", extra={"swarm_task": str(task_id)})
+        return
+    path = state.dir / rel
+    path.parent.mkdir(exist_ok=True)
+    state_mod._atomic_write(path, "".join(  # noqa: SLF001 — та же запись, что у очереди
+        json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+
+
+def update(state: Any, task: dict[str, Any], verdict: dict[str, Any],
+           suppressed: list[dict[str, Any]], round_no: int, diff_sha: str,
+           confirming: bool, model: str | None) -> list[dict[str, Any]]:
+    """Свести вердикт раунда с реестром задачи; вернуть все её записи."""
+    rows = {r["fid"]: r for r in _read(state.dir / _rel(task["id"]))}
+    seen: set[str] = set()
+    raw = verdict.get("findings")
+    for status, found in (("waived", suppressed),
+                          ("open", raw if isinstance(raw, list) else [])):
+        for f in found:
+            if not isinstance(f, dict):
+                continue
+            key = fid(f)
+            seen.add(key)
+            row = rows.setdefault(key, {"fid": key, "task": task["id"],
+                                        "round": round_no})
+            row.update(
+                {k: f.get(k) for k in ("severity", "category", "file", "line",
+                                       "issue", "suggestion", "confidence")},
+                model=model, status=status, closed_round=None,
+                diff_sha=diff_sha)
+            if isinstance(f.get("intent"), bool):
+                row["intent"] = f["intent"]
+    # Тот же дифф или подтверждение — разброс ревьюера, а не исправление.
+    if not confirming and verdict.get("verdict") != "blocked":
+        for key, row in rows.items():
+            if (key not in seen and row.get("status") in OPEN
+                    and row.get("diff_sha") != diff_sha):
+                row.update(status="fixed", closed_round=round_no)
+    if rows:
+        _write(state, task["id"], list(rows.values()))
+    return list(rows.values())
+
+
+def carry(state: Any, task: dict[str, Any]) -> list[dict[str, Any]]:
+    """Открытые находки закрываемой задачи уходят в carried."""
+    rows = _read(state.dir / _rel(task["id"]))
+    left = [r for r in rows if r.get("status") in OPEN]
+    if left:
+        for r in left:
+            r["status"] = "carried"
+        _write(state, task["id"], rows)
+    return left

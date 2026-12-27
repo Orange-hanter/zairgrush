@@ -236,6 +236,7 @@ class TestAnswerPersists(unittest.TestCase):
             def work_diff(self):
                 return ""
             root = "."
+            dir = pathlib.Path(tempfile.mkdtemp())
 
             def __init__(self):
                 self.status = {}
@@ -451,6 +452,7 @@ class TestNoSilentBlocking(unittest.TestCase):
             def work_diff(self):
                 return ""
             root = "."
+            dir = pathlib.Path(tempfile.mkdtemp())
 
             def set_status(self, *a, **k):
                 pass
