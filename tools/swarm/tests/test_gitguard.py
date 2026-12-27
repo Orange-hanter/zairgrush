@@ -116,6 +116,7 @@ class FakeCli(RepoCase):
 
     def agents(self, engine, **extra):
         cfg = {"executor_engine": engine, "openrouter": OPENROUTER,
+               "total_budget_usd": 100, "executor_budget_usd": 10,
                "executor_model": "fake/model" if engine == "opencode" else "",
                **extra}
         agents = ag.Agents(self.state, cfg)
