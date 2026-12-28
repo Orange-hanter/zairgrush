@@ -67,7 +67,17 @@ MUTATIONS = [
             if batch""",
      """            if batch""",
      "test_gate_env"),
+    ("квота: HTTP 429 без знакомых слов — авария ревьюера",
+     "swarm/verdicts.py",
+     """envelope.get("api_error_status") == 429""",
+     "False",
+     "test_verdict"),
     # --- RSF-017: продолжение из стэша ---
+    ("из стэша: после стопа по бюджету задачу не продолжить",
+     "swarm/cliexplain.py",
+     '        resumable = task["status"] == "pending" and getattr(',
+     "        resumable = False and getattr(",
+     "test_resume_stash"),
     ("из стэша: применяется до baseline-гейта",
      "swarm/loop.py",
      """        ok, tail = self.gate(task)

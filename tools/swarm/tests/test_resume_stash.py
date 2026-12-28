@@ -133,6 +133,21 @@ class TestResume(StashCase):
         self.assertEqual(self.cli("retry", "t1"), 0, self.out)
         self.assertNotIn("resume_stash", self.task())
 
+    def test_budget_stop_is_resumable(self):
+        """Задача после стопа pending, работа в стэше (FAC-018)."""
+        self.write(new="n = 1\n")
+        said = []
+        lp.Loop(self.state, {}, None, ui=said.append)._budget_stop(
+            self.task(), 1.0, 1.0)
+        self.assertEqual(self.task()["status"], "pending")
+        self.assertIn("swarm retry t1 --from-stash", said[0])
+        self.assertEqual(self.cli("why", "t1"), 0)
+        self.assertIn("retry t1 --from-stash", self.out)
+        self.assertEqual(self.cli("retry", "t1"), 2)
+        self.assertEqual(self.cli("retry", "t1", "--from-stash"), 0, self.out)
+        self.assertEqual(self.go(), "done")
+        self.assertEqual(self.git("show", "HEAD:new.py"), "n = 1\n")
+
     def test_newest_stash_with_the_label_wins(self):
         self.stash(new="old\n")
         newer = self.stash(new="new\n")

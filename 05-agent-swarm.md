@@ -2,7 +2,7 @@
 title: "ZeusLogic — Рой агентов: петля «исполнитель ↔ ревьюер»"
 type: design
 status: draft
-version: 0.69
+version: 0.70
 created: 2026-07-30
 updated: 2026-12-28
 related:
@@ -1133,6 +1133,13 @@ any task: `swarm.toml` (the orchestrator↔operator contract) and
   in the tree, visible, and preflight names them on the next run;
 - the reviewer's diff excludes them — judging loop-config edits is not
   what the review budget is for.
+
+Not judging is not the same as not noticing (FAC-016). The loop compares
+`swarm.toml` before and after every executor call. A difference is journaled
+as `config_changed` with the changed lines, the current task finishes on the
+config already in memory, and the queue stops before the next task: an edit
+of `gate_command`, the caps or `openrouter.code` would otherwise take effect
+on the next run unseen. The loop does not claim who made the edit.
 
 The second half of the defence is a run-level dirt snapshot: `run()`
 captures the dirty-file set once per process (journal event `run_dirt`,
@@ -2370,6 +2377,12 @@ verdict = retry (§4.2). Подтверждены владельцем 2026-09-1
 ---
 
 ## Журнал изменений
+
+### v0.70 (2026-12-28)
+
+- §5.5.3: `swarm.toml` changed during an executor call is journaled
+  (`config_changed`) and stops the queue before the next task; `gate_env`
+  keeps operator secrets out of model-written tests (FAC-016).
 
 ### v0.69 (2026-12-28)
 
