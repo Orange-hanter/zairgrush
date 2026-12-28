@@ -9,10 +9,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent / "swarm"
 PLAN = pathlib.Path(__file__).resolve().parent
@@ -394,7 +396,7 @@ class TestRepoMap(unittest.TestCase):
         """Дефект: у прогона сьюта не было timeout — один зависший тест
         стенда держал `swarm plan`/`go` вечно и молча."""
         seen = self.fake_suite()
-        rp.repo_map(self.stand)
+        rp.repo_map(self.stand, None, None)
         self.assertEqual(seen.get("timeout"), rp.SUITE_TIMEOUT)
 
     def test_hanging_suite_degrades_to_honest_unknown(self):
@@ -403,7 +405,7 @@ class TestRepoMap(unittest.TestCase):
                 return self.orig_run(cmd, **kw)
             raise rp.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
         rp.subprocess.run = hang
-        files, suite = rp.repo_map(self.stand)
+        files, suite = rp.repo_map(self.stand, None, None)
         self.assertIn("неизвестно", suite,
                       "в промпт идёт честное «неизвестно», а не зависание")
         self.assertIn("app.py", files, "список файлов не теряется")
@@ -417,7 +419,7 @@ class TestRepoMap(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("pass\n")
         self.fake_suite()
-        files, _ = rp.repo_map(self.stand)
+        files, _ = rp.repo_map(self.stand, None, None)
         self.assertEqual(files, "app.py")
 
 
@@ -497,17 +499,23 @@ class TestStandaloneMain(unittest.TestCase):
             roots["metric"] = root
         rp.plan_with_retry = fake_pwr
         rp.metric = fake_metric
-        rp.repo_map = lambda stand: ("", "OK")
+        rp.repo_map = lambda *args: roots.update(map=args) or ("", "OK")
         with tempfile.TemporaryDirectory() as tmp:
             tasks_file = pathlib.Path(tmp) / "tasks.json"
             tasks_file.write_text('{"tasks": []}')
+            (pathlib.Path(tmp) / "swarm.toml").write_text(
+                'gate_command = ["true"]\ngate_env = "scrubbed"\n')
             sys.argv = ["planner", "plan", "--stand", tmp,
                         "--tasks", str(tasks_file),
                         "--out", str(pathlib.Path(tmp) / "out.json"),
                         "--goal", "g"]
             with contextlib.redirect_stdout(io.StringIO()), \
-                    self.assertRaises(SystemExit):
+                    self.assertRaises(SystemExit), \
+                    mock.patch.dict(os.environ, {"SWARM_T_KEY": "k"}):
                 rp.main()
+            _, gate, env = roots["map"]
+            self.assertEqual(gate, ["true"])
+            self.assertNotIn("SWARM_T_KEY", env)
             self.assertEqual(roots["plan"], tmp)
             self.assertEqual(roots["metric"], tmp)
 

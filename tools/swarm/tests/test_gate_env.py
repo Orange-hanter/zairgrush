@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -118,6 +119,40 @@ class TestConfigChange(RepoCase):
         results = self.queue(None, [
             "sh", "-c", "echo 'gate_timeout = 1' >> swarm.toml"])
         self.assertEqual(results, {"t1": "done", "_config": "changed"})
+
+    def test_edit_by_a_batch_review_gate_is_noticed(self):
+        """Правка на конце очереди и при выходе исключением."""
+        def edit(*_a, **_kw):
+            (self.root / "swarm.toml").write_text("gate_timeout = 1\n")
+            raise RuntimeError("квота")
+
+        self.state.save_tasks({"goal": "цель", "tasks": []})
+        loop = lp.Loop(self.state, {}, None, ui=lambda *a: None)
+        with (mock.patch.object(lp.batchreview, "enabled", return_value=True),
+              mock.patch.object(loop, "_batch_reviews", edit),
+              self.assertRaises(RuntimeError)):
+            loop.run()
+        self.assertIn("config_changed", self.state.journal_path.read_text())
+
+    def test_edit_while_planning_stops_before_the_first_task(self):
+        path = self.root / "swarm.toml"
+        path.write_text('gate_command = ["true"]\n')
+        for args in (["add", "-A"], ["commit", "-qm", "стенд"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+
+        def plan(_args):
+            path.write_text("gate_timeout = 1\n")
+            self.state.save_tasks({"goal": "цель", "tasks": [
+                {"id": "t1", "title": "t1", "spec": "s", "acceptance": ["ок"],
+                 "paths": ["mod.py"], "status": "pending"}]})
+            return 0
+
+        with (mock.patch.object(clirun.cli, "cmd_plan", plan),
+              mock.patch.object(clirun, "_engine_preflight", return_value=True),
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            clirun.cli.main(["--root", str(self.root), "go", "--goal", "цель"])
+        self.assertIn('"_config": "changed"', out.getvalue())
+        self.assertEqual(self.state.load_tasks()["tasks"][0]["status"], "pending")
 
     def test_untouched_config_changes_nothing(self):
         self.assertEqual(self.queue(None), {"t1": "done", "t2": "done"})

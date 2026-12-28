@@ -269,6 +269,8 @@ class TestQuotaAutoResume(unittest.TestCase):
         outer = self
 
         class FakeState:
+            root = "/нет-такого-каталога"
+
             def changed_files(self):
                 return []
 

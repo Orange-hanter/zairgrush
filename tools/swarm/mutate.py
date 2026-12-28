@@ -58,10 +58,20 @@ MUTATIONS = [
      "test_gate_env"),
     ("конфиг петли: следующая задача стартует",
      "swarm/loop.py",
-     """            if self.config_changed:
-                break
-            if batch""",
-     """            if batch""",
+     "        while not self._note_config_change():",
+     "        while True:",
+     "test_gate_env"),
+    ("конфиг петли: выход исключением не проверяется",
+     "swarm/loop.py",
+     """            # новый конфиг, и след правки обязан остаться.
+            self._note_config_change()""",
+     """            # новый конфиг, и след правки обязан остаться.
+            pass""",
+     "test_gate_env"),
+    ("конфиг петли: эталон снимается после планирования",
+     "swarm/clirun.py",
+     "        loop.config_before = source",
+     "        pass",
      "test_gate_env"),
     ("квота: HTTP 429 без знакомых слов — авария ревьюера",
      "swarm/verdicts.py",
@@ -1233,7 +1243,7 @@ MUTATIONS = [
      "test_engine_opencode"),
     ("opencode: секреты оператора уезжают в процесс",
      "swarm/engines.py",
-     "        **_scrubbed(config),\n",
+     "        **_scrubbed(orconfig.pass_env(config)),\n",
      "",
      "test_engine_opencode"),
     ("opencode: адрес с паролем уезжает в процесс",

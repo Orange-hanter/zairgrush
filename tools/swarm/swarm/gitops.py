@@ -35,6 +35,12 @@ if TYPE_CHECKING:
     from loop_types import LoopLike
 
 
+def config_text(root: str | pathlib.Path) -> str | None:
+    """Текст swarm.toml; None — файла нет."""
+    path = pathlib.Path(root) / "swarm.toml"
+    return path.read_text("utf-8", "replace") if path.is_file() else None
+
+
 def sh(loop: LoopLike, cmd: list[str], timeout: float = 900,
         env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         # check=False намеренно: `sh` — общий раннер, и КАЖДЫЙ вызывающий

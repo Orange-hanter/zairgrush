@@ -180,7 +180,10 @@ class Loop:
         self.git_meta_before: gitops.GitMeta | None = None
         self.git_tamper = ""  # настройки git подменены: прогон встаёт
         self.config_changed = False  # swarm.toml сменился за прогон
-        self.config_before: str | None = None
+        # cmd_go подставляет текст, из которого разобран конфиг: между чтением
+        # и прогоном планировщик запускает тесты.
+        self.config_before = gitops.config_text(state.root)
+        self._last_task: str | None = None
         # Отпечаток дерева последнего зелёного гейта (gitops.gate).
         self.gate_green: str | None = None
         self.gate_green_tail = ""
@@ -406,20 +409,15 @@ class Loop:
             return _rc_implement_with_quota_wait(self, task, feedback, iteration)
         return self._duel_implement(plan, task, feedback, iteration)
 
-    def _config_text(self) -> str | None:
-        """Текст swarm.toml; None — файла нет."""
-        path = pathlib.Path(self.state.root) / "swarm.toml"
-        return path.read_text("utf-8", "replace") if path.is_file() else None
-
-    def _note_config_change(self, task: dict[str, Any]) -> bool:
-        """Конфиг петли сменился за время задачи (FAC-016).
+    def _note_config_change(self) -> bool:
+        """Конфиг петли сменился за прогон (FAC-016).
 
         Страж границ swarm.toml не судит, а новый конфиг подействует со
         следующего прогона: команда гейта, потолки, адресат кода. Эталон —
-        начало прогона: написать в файл может и тест модели из гейта, не
-        только исполнитель. Кто правил, отсюда не видно.
+        текст, с которого начат прогон: написать в файл может и тест модели
+        из гейта, не только исполнитель. Кто правил, отсюда не видно.
         """
-        before, after = self.config_before, self._config_text()
+        before, after = self.config_before, gitops.config_text(self.state.root)
         if self.config_changed or after == before:
             return self.config_changed
         self.config_changed = True
@@ -428,8 +426,8 @@ class Loop:
         )
         diff = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
         text = helpers.scrub("\n".join(diff))[:1500]
-        self.state.log("config_changed", task=task["id"], diff=text)
-        self.ui("    swarm.toml изменён за время задачи:")
+        self.state.log("config_changed", task=self._last_task, diff=text)
+        self.ui("    swarm.toml изменён за время прогона:")
         for line in text.splitlines():
             self.ui(f"      {line}")
         return True
@@ -1718,6 +1716,25 @@ class Loop:
 
     def run(self, limit: int | None = None) -> dict[str, str]:
         results: dict[str, str] = {}
+        try:
+            self._run_queue(results, limit)
+        finally:
+            # Любой выход, в том числе исключением: следующий прогон прочтёт
+            # новый конфиг, и след правки обязан остаться.
+            self._note_config_change()
+        if self.git_tamper:
+            results["_git"] = "settings_changed"
+        if self.config_changed:
+            results["_config"] = "changed"
+            self.ui(
+                "\nКОНФИГ ПЕТЛИ ИЗМЕНЁН — прогон остановлен. Проверьте swarm.toml: "
+                "правка подействует со следующего запуска."
+            )
+        if results:
+            self._memory_reflect()
+        return results
+
+    def _run_queue(self, results: dict[str, str], limit: int | None) -> None:
         # Операторская грязь фиксируется на уровне ПРОГОНА, не только
         # задачи: pre_existing пересобирается каждым run_task и обнуляется
         # перезапуском процесса, а цикл stash/restore успевает показать
@@ -1732,8 +1749,6 @@ class Loop:
         resumes = 0
         # Эталон настроек снимет первая задача прогона и он один до конца.
         self.git_meta_before = None
-        self.config_changed = False
-        self.config_before = self._config_text()
         dropped = engines.gate_dropped(self.config)
         if dropped:
             self.state.log("gate_env_scrubbed", names=dropped)
@@ -1742,7 +1757,7 @@ class Loop:
         self.refresh_board()
         batch = batchreview.enabled(self.config)
         self._batch_tried = set()
-        while True:
+        while not self._note_config_change():
             ready = self.state.ready_tasks()
             if not ready:
                 # Конец очереди — последний шанс для отложенных пакетов:
@@ -1755,6 +1770,7 @@ class Loop:
                     continue
                 break
             task = ready[0]
+            self._last_task = task["id"]
             # Бюджет прогона — деньги владельца, а не абстракция: петля
             # обязана остановиться сама и сказать об этом, а не выяснять
             # потолок постфактум по счёту.
@@ -1799,7 +1815,6 @@ class Loop:
                 self._rescue(task, "прервано человеком")
                 raise
             except Exception as e:
-                self._note_config_change(task)
                 if quota_exception(e):
                     # Не авария: задача уже возвращена в pending, работа в
                     # stash (_review_with_quota_wait). _rescue здесь
@@ -1808,7 +1823,7 @@ class Loop:
                     # по имени класса: исключение могло подняться из чужой
                     # копии модуля.
                     self.refresh_board()
-                    if self.git_tamper or self.config_changed:
+                    if self.git_tamper or self._note_config_change():
                         break
                     wait_s = self._quota_resume_wait(str(e), resumes)
                     if wait_s is None:
@@ -1834,8 +1849,6 @@ class Loop:
                         f"причина: {str(e)[:120]}"
                     )
                     time.sleep(wait_s)
-                    if self._note_config_change(task):
-                        break
                     continue
                 # убивать очередь; задача обязана остаться разбираемой
                 log.exception("задача упала", extra={"swarm_task": task["id"]})
@@ -1843,8 +1856,6 @@ class Loop:
                 self._memory_record(task)
                 self.refresh_board()
                 break
-            finally:
-                self._note_config_change(task)
             self.refresh_board()
             if self.git_tamper:
                 break
@@ -1853,23 +1864,10 @@ class Loop:
                 # бы её снова, и петля кружила бы по «исчерпано» вечно.
                 results["_budget"] = "exhausted"
                 break
-            if self.config_changed:
-                break
             if batch and task.get("milestone"):
                 self._batch_reviews([str(task["milestone"])], force=False)
             if limit and len(results) >= limit:
                 break
-        if self.git_tamper:
-            results["_git"] = "settings_changed"
-        if self.config_changed:
-            results["_config"] = "changed"
-            self.ui(
-                "\nКОНФИГ ПЕТЛИ ИЗМЕНЁН — прогон остановлен. Проверьте swarm.toml: "
-                "правка подействует со следующего запуска."
-            )
-        if results:
-            self._memory_reflect()
-        return results
 
     def _quota_resume_wait(self, message: str, resumes: int) -> int | None:
         """Сколько спать перед автовозобновлением; None = отдать человеку.

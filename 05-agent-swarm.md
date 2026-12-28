@@ -1135,8 +1135,8 @@ any task: `swarm.toml` (the orchestrator↔operator contract) and
   what the review budget is for.
 
 Not judging is not the same as not noticing (FAC-016). The loop compares
-`swarm.toml` with its text at the start of the run after every task and quota
-pause: the writer may be the executor or a model-written test run by the gate.
+`swarm.toml` with the text the run started from (for `go`, before planning)
+ahead of every task and on every exit: the writer may be the executor or a model-written test run by the gate.
 A difference is journaled as `config_changed` with the changed lines, the task
 finishes on the config already in memory, and the queue stops: an edit
 of `gate_command`, the caps or `openrouter.code` would otherwise take effect
