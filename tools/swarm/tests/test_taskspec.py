@@ -69,7 +69,7 @@ class Repo(unittest.TestCase):
 
 class TestMap(Repo):
     def test_typescript_repository_is_visible(self):
-        files, _ = planner.repo_map(self.root, GATE)
+        files, _ = planner.repo_map(self.root, GATE, None)
         self.assertEqual(files.splitlines(),
                          [".gitignore", "app/(group)/[id]/page.ts",
                           "src/app.ts", "src/deep/util.ts"])
@@ -80,9 +80,9 @@ class TestMap(Repo):
         self.assertNotIn("src/deep/util.ts", taskspec.files(self.root))
 
     def test_suite_state_comes_from_the_gate(self):
-        _, suite = planner.repo_map(self.root, GATE)
+        _, suite = planner.repo_map(self.root, GATE, None)
         self.assertEqual(suite, "код 0: гейт прошёл")
-        _, suite = planner.repo_map(self.root, ["нет-такой-команды"])
+        _, suite = planner.repo_map(self.root, ["нет-такой-команды"], None)
         self.assertIn("неизвестно", suite)
 
     def test_huge_listing_collapses_to_directories(self):

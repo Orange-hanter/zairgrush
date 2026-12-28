@@ -15,6 +15,7 @@
 
 import contextlib
 import datetime as dt
+import difflib
 import hashlib
 import pathlib
 import subprocess
@@ -37,6 +38,7 @@ import duel  # noqa: E402
 import engines  # noqa: E402 — константы движков/плеч, кругов импорта нет
 import findings as findings_mod  # noqa: E402
 import gitops  # noqa: E402
+import helpers  # noqa: E402
 import ladder  # noqa: E402
 import memory as memory_mod  # noqa: E402
 import obs  # noqa: E402
@@ -177,6 +179,11 @@ class Loop:
         # передаёт свои настройки следующей как исходные.
         self.git_meta_before: gitops.GitMeta | None = None
         self.git_tamper = ""  # настройки git подменены: прогон встаёт
+        self.config_changed = False  # swarm.toml сменился за прогон
+        # cmd_go подставляет текст, из которого разобран конфиг: между чтением
+        # и прогоном планировщик запускает тесты.
+        self.config_before = gitops.config_text(state.root)
+        self._last_task: str | None = None
         # Отпечаток дерева последнего зелёного гейта (gitops.gate).
         self.gate_green: str | None = None
         self.gate_green_tail = ""
@@ -232,9 +239,12 @@ class Loop:
             log.exception("память: рефлексия не состоялась")
 
     def sh(
-        self, cmd: list[str], timeout: float = 900
+        self,
+        cmd: list[str],
+        timeout: float = 900,
+        env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        return _git_sh(self, cmd, timeout)
+        return _git_sh(self, cmd, timeout, env)
 
     @property
     def max_iter(self) -> int:
@@ -399,6 +409,29 @@ class Loop:
             return _rc_implement_with_quota_wait(self, task, feedback, iteration)
         return self._duel_implement(plan, task, feedback, iteration)
 
+    def _note_config_change(self) -> bool:
+        """Конфиг петли сменился за прогон (FAC-016).
+
+        Страж границ swarm.toml не судит, а новый конфиг подействует со
+        следующего прогона: команда гейта, потолки, адресат кода. Эталон —
+        текст, с которого начат прогон: написать в файл может и тест модели
+        из гейта, не только исполнитель. Кто правил, отсюда не видно.
+        """
+        before, after = self.config_before, gitops.config_text(self.state.root)
+        if self.config_changed or after == before:
+            return self.config_changed
+        self.config_changed = True
+        lines = difflib.unified_diff(
+            (before or "").splitlines(), (after or "").splitlines(), lineterm="", n=0
+        )
+        diff = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
+        text = helpers.scrub("\n".join(diff))[:1500]
+        self.state.log("config_changed", task=self._last_task, diff=text)
+        self.ui("    swarm.toml изменён за время прогона:")
+        for line in text.splitlines():
+            self.ui(f"      {line}")
+        return True
+
     def _duel_implement(
         self, plan: dict[str, Any], task: dict[str, Any], feedback: Any, iteration: int
     ) -> Any:
@@ -528,6 +561,7 @@ class Loop:
                     text=True,
                     check=False,
                     timeout=self.config.get("gate_timeout", 900),
+                    env=engines.gate_env(self.config),
                 )
                 facts["gate"] = r.returncode == 0
         self.state.log("duel_shadow", task=task["id"], round=iteration, **facts)
@@ -1682,6 +1716,25 @@ class Loop:
 
     def run(self, limit: int | None = None) -> dict[str, str]:
         results: dict[str, str] = {}
+        try:
+            self._run_queue(results, limit)
+        finally:
+            # Любой выход, в том числе исключением: следующий прогон прочтёт
+            # новый конфиг, и след правки обязан остаться.
+            self._note_config_change()
+        if self.git_tamper:
+            results["_git"] = "settings_changed"
+        if self.config_changed:
+            results["_config"] = "changed"
+            self.ui(
+                "\nКОНФИГ ПЕТЛИ ИЗМЕНЁН — прогон остановлен. Проверьте swarm.toml: "
+                "правка подействует со следующего запуска."
+            )
+        if results:
+            self._memory_reflect()
+        return results
+
+    def _run_queue(self, results: dict[str, str], limit: int | None) -> None:
         # Операторская грязь фиксируется на уровне ПРОГОНА, не только
         # задачи: pre_existing пересобирается каждым run_task и обнуляется
         # перезапуском процесса, а цикл stash/restore успевает показать
@@ -1696,12 +1749,15 @@ class Loop:
         resumes = 0
         # Эталон настроек снимет первая задача прогона и он один до конца.
         self.git_meta_before = None
+        dropped = engines.gate_dropped(self.config)
+        if dropped:
+            self.state.log("gate_env_scrubbed", names=dropped)
         # Доска должна существовать с первой секунды прогона, а не с
         # первого раунда: открыть её человек хочет сразу.
         self.refresh_board()
         batch = batchreview.enabled(self.config)
         self._batch_tried = set()
-        while True:
+        while not self._note_config_change():
             ready = self.state.ready_tasks()
             if not ready:
                 # Конец очереди — последний шанс для отложенных пакетов:
@@ -1714,6 +1770,7 @@ class Loop:
                     continue
                 break
             task = ready[0]
+            self._last_task = task["id"]
             # Бюджет прогона — деньги владельца, а не абстракция: петля
             # обязана остановиться сама и сказать об этом, а не выяснять
             # потолок постфактум по счёту.
@@ -1766,7 +1823,7 @@ class Loop:
                     # по имени класса: исключение могло подняться из чужой
                     # копии модуля.
                     self.refresh_board()
-                    if self.git_tamper:
+                    if self.git_tamper or self._note_config_change():
                         break
                     wait_s = self._quota_resume_wait(str(e), resumes)
                     if wait_s is None:
@@ -1811,11 +1868,6 @@ class Loop:
                 self._batch_reviews([str(task["milestone"])], force=False)
             if limit and len(results) >= limit:
                 break
-        if self.git_tamper:
-            results["_git"] = "settings_changed"
-        if results:
-            self._memory_reflect()
-        return results
 
     def _quota_resume_wait(self, message: str, resumes: int) -> int | None:
         """Сколько спать перед автовозобновлением; None = отдать человеку.

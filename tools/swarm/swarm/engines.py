@@ -476,14 +476,42 @@ def opencode_config(config: dict[str, Any], model: str) -> dict[str, Any]:
     }
 
 
-def _scrubbed(config: dict[str, Any]) -> dict[str, None]:
+def _scrubbed(keep: list[str]) -> dict[str, None]:
     """Унаследованные переменные, похожие на секрет: None — убрать."""
-    keep = set(orconfig.pass_env(config))
     return {
         name: None for name, value in os.environ.items()
         if (_SECRET_NAME.search(name) or _URL_PASSWORD.search(value))
         and name not in keep
     }
+
+
+def gate_env_error(config: dict[str, Any]) -> str | None:
+    """Что не так с `gate_env` и `gate_pass_env`; None — форма верна."""
+    mode = config.get("gate_env", "full")
+    if mode not in ("full", "scrubbed"):
+        return f"gate_env = {mode!r}, допустимо full или scrubbed"
+    names = config.get("gate_pass_env", [])
+    # Строка вместо списка пропустила бы всё, что является её подстрокой.
+    if not (isinstance(names, list) and all(isinstance(n, str) for n in names)):
+        return "gate_pass_env — список имён переменных"
+    return None
+
+
+def gate_dropped(config: dict[str, Any]) -> list[str]:
+    """Имена переменных, которых не увидят проверки проекта (FAC-016)."""
+    error = gate_env_error(config)
+    if error:
+        raise EngineError(error)
+    if config.get("gate_env", "full") == "full":
+        return []
+    return sorted(_scrubbed(config.get("gate_pass_env", [])))
+
+
+def gate_env(config: dict[str, Any]) -> dict[str, str] | None:
+    """Окружение для кода, который написала модель; None — унаследовать."""
+    dropped = gate_dropped(config)
+    return {k: v for k, v in os.environ.items()
+            if k not in dropped} if dropped else None
 
 
 def opencode_env(
@@ -493,7 +521,7 @@ def opencode_env(
     None — переменную процессу не передавать."""
     content = opencode_config(config, model)
     return {
-        **_scrubbed(config),
+        **_scrubbed(orconfig.pass_env(config)),
         "OPENCODE_CONFIG_CONTENT": json.dumps(content),
         **dict.fromkeys(("XDG_CONFIG_HOME", "XDG_DATA_HOME",
                          "XDG_STATE_HOME", "XDG_CACHE_HOME"), xdg_dir),

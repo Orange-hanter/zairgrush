@@ -68,6 +68,8 @@ KNOWN_CONFIG_KEYS = frozenset(
         "gate_timeout",
         "gate_reuse",
         "gate_lanes",
+        "gate_env",
+        "gate_pass_env",
         "silence_timeout",
         "wall_clock_cap",
         "executor_model",

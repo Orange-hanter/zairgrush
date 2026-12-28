@@ -43,7 +43,7 @@ def _run_verdict(results: dict[str, str]) -> int:
     `_budget` объясняют, ПОЧЕМУ петля прервалась), затем состояние
     взятых задач.
     """
-    if "_git" in results:
+    if "_git" in results or "_config" in results:
         return EXIT_NEEDS_HUMAN
     if results.get("_executor") == "unavailable":
         return EXIT_NO_EXECUTOR
@@ -90,6 +90,10 @@ def _engine_preflight(cfg: dict[str, Any]) -> bool:
         print(f"режим траты не выбран: {e}", file=sys.stderr)
         return False
     if not _caps_preflight(cfg):
+        return False
+    gate_env = cli.load_mod("engines").gate_env_error(cfg)
+    if gate_env:
+        print(gate_env, file=sys.stderr)
         return False
     # gate_command — то же правило «отказ до первой задачи»: строкой или
     # пустым списком он падает FileNotFoundError посреди работы и выглядит
@@ -278,6 +282,7 @@ def cmd_go(args: argparse.Namespace) -> int:
     Останавливается только на том, что действительно требует человека:
     вопрос о замысле, исчерпанный бюджет, авария.
     """
+    source = cli.load_mod("gitops").config_text(args.root)
     cfg = cli.load_config(args.root)
     if not _engine_preflight(cfg):
         return 2
@@ -337,6 +342,8 @@ def cmd_go(args: argparse.Namespace) -> int:
     with cli.state_mod.SwarmState(args.root) as locked:
         agents = cli.load_mod("agents").Agents(locked, cfg)
         loop = cli.loop_mod.Loop(locked, cfg, agents, ui=cli.ui)
+        # Планировщик уже запускал тесты стенда: эталон — до него.
+        loop.config_before = source
         try:
             results = loop.run(limit=args.limit)
         finally:

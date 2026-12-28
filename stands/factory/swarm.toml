@@ -6,6 +6,9 @@
 gate_command = ["sh", "-c", "set -e; npm run lint; npm test"]
 gate_timeout = 1800
 gate_reuse = true
+# Тесты пишет модель: ключи и токены оператора им не видны.
+gate_env = "scrubbed"
+# gate_pass_env = ["TEST_API_TOKEN"]   # СВОЁ: что из секретов нужно тестам
 
 # --- Роли ---------------------------------------------------------------
 executor_engine = "opencode"
@@ -26,6 +29,7 @@ max_iterations = 3
 confirmations = 2
 acceptance_check = true      # отметка на каждый пункт приёмки
 minor_fix_rounds = 0         # 1 — раунд доводки по мелочам; решает владелец
+quota_resume = "auto"        # окно Claude кончилось — дождаться сброса и продолжить
 
 # СВОЁ. Правится только файл, названный в paths задачи явно. Сюда входит всё,
 # что исполняет или читает гейт: иначе исполнитель чинит гейт вместо кода.

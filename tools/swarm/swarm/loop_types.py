@@ -29,8 +29,8 @@ class LoopLike(Protocol):
     gate_green: str | None
     gate_green_tail: str
 
-    def sh(self, cmd: list[str],
-            timeout: float = 900) -> subprocess.CompletedProcess[str]:
+    def sh(self, cmd: list[str], timeout: float = 900,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         ...
 
     def gate(self, task: dict[str, Any]) -> tuple[bool, str]:

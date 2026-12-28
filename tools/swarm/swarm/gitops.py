@@ -26,6 +26,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote as boundarynote_mod  # noqa: E402
+import engines  # noqa: E402
 import helpers  # noqa: E402
 import pathsafe  # noqa: E402
 import state as state_mod  # noqa: E402
@@ -34,15 +35,21 @@ if TYPE_CHECKING:
     from loop_types import LoopLike
 
 
-def sh(loop: LoopLike, cmd: list[str],
-        timeout: float = 900) -> subprocess.CompletedProcess[str]:
+def config_text(root: str | pathlib.Path) -> str | None:
+    """Текст swarm.toml; None — файла нет."""
+    path = pathlib.Path(root) / "swarm.toml"
+    return path.read_text("utf-8", "replace") if path.is_file() else None
+
+
+def sh(loop: LoopLike, cmd: list[str], timeout: float = 900,
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         # check=False намеренно: `sh` — общий раннер, и КАЖДЫЙ вызывающий
         # смотрит returncode сам (ветвление по коду — суть половины
         # проверок петли). Исключение здесь лишило бы их этой ветки.
     # Вывод тестов не обязан быть utf-8: заменять, а не ронять задачу.
     return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
                           cwd=loop.state.root, timeout=timeout,
-                          check=False)
+                          check=False, env=env)
 
 def tree_key(loop: LoopLike, cmd: list[str]) -> str | None:
     """Отпечаток того, что проверяет гейт: рабочее дерево плюс команда.
@@ -240,6 +247,8 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
     steps = [("main", cmd, limit)]
     steps += [(lane["name"], lane["command"], lane.get("timeout", limit))
               for lane in lanes]
+    env = engines.gate_env(loop.config)
+    extra: dict[str, Any] = {"env": env} if env is not None else {}
     green_tail = ""
     for name, argv, timeout in steps:
         # Отметка о настоящем (state.phase): полный сьют идёт минутами, и
@@ -248,7 +257,7 @@ def gate(loop: LoopLike, task: dict[str, Any]) -> tuple[bool, str]:
         expired = None
         with loop.state.phase("gate", task["id"]):
             try:
-                r = loop.sh(argv, timeout=timeout)
+                r = loop.sh(argv, timeout=timeout, **extra)
                 output, ok = r.stdout + r.stderr, r.returncode == 0
             except subprocess.TimeoutExpired as e:
                 expired, ok = e, False
