@@ -82,7 +82,7 @@ class TestMap(Repo):
     def test_suite_state_comes_from_the_gate(self):
         _, suite = planner.repo_map(self.root, GATE, None)
         self.assertEqual(suite, "код 0: гейт прошёл")
-        _, suite = planner.repo_map(self.root, ["нет-такой-команды"])
+        _, suite = planner.repo_map(self.root, ["нет-такой-команды"], None)
         self.assertIn("неизвестно", suite)
 
     def test_huge_listing_collapses_to_directories(self):
