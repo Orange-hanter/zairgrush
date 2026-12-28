@@ -117,8 +117,10 @@ class EscalationError(Exception):
 def quota_error(envelope: Any) -> str | None:
     """Отказ провайдера, который лечится ожиданием, а не ретраем ответа.
 
-    Два класса сигналов. Первый — дружелюбные формулировки квоты
-    (QUOTA_MARKERS). Второй — замеренная на PILOT-1 транзиентная кромка
+    Первый сигнал — формулировки квоты (QUOTA_MARKERS) и HTTP 429: текст
+    провайдер меняет («You've hit your 5-hour limit» меток не содержал, и
+    исчерпанное окно блокировало задачу, FAC-020).
+    Второй — замеренная на PILOT-1 транзиентная кромка
     session limit: HTTP 403 «Failed to authenticate» с НУЛЕВОЙ работой
     (нет ни токенов, ни стоимости — провайдер отверг запрос до начала).
     Прямой probe минутами позже отвечал OK, а петля тем временем
@@ -136,8 +138,9 @@ def quota_error(envelope: Any) -> str | None:
     if not isinstance(envelope, dict) or not envelope.get("is_error"):
         return None
     text = str(envelope.get("result") or "").lower()
-    if any(m in text for m in QUOTA_MARKERS):
-        return str(envelope.get("result"))[:200]
+    if (envelope.get("api_error_status") == 429
+            or any(m in text for m in QUOTA_MARKERS)):
+        return str(envelope.get("result") or "HTTP 429")[:200]
     usage = envelope.get("usage") or {}
     # «Нулевая работа» — ни одного токена ЛЮБОГО вида, включая кэш:
     # отказ, пришедший после чтения кэша, — работа провайдера, и его

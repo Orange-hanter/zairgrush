@@ -2,7 +2,7 @@
 title: "ZeusLogic — Рой агентов: руководство оператора"
 type: guide
 status: draft
-version: 0.46
+version: 0.47
 created: 2026-08-09
 updated: 2026-12-28
 related:
@@ -1479,6 +1479,13 @@ swarm --root . impact <symbol>      # кто зовёт символ перед 
 §1 — оно не формальность.
 
 ## Журнал изменений
+
+### v0.47 (2026-12-28)
+
+- `swarm retry <id> --from-stash` работает и для задачи в `pending` после стопа
+  по бюджету или квоте; `why` называет эту команду (FAC-018).
+- HTTP 429 от Claude («You've hit your 5-hour limit») — квота: ожидание и
+  пауза прогона вместо блокировки задачи (FAC-020).
 
 ### v0.46 (2026-12-28)
 

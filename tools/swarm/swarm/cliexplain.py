@@ -344,9 +344,9 @@ def _next_steps(task: dict[str, Any], root: str) -> list[tuple[str, str]]:
             and not task.get("resume_stash")):
         steps.append((f"{pre} retry {task['id']} --from-stash",
                       "продолжить сохранённую работу, а не писать заново"))
-    if task.get("status") == "blocked":
-        if task.get("reason") in ("escalate_max", "max_iterations"):
-            steps.append((f'{pre} plan --goal "…"', WHY_SPLIT))
+    if (task.get("status") == "blocked"
+            and task.get("reason") in ("escalate_max", "max_iterations")):
+        steps.append((f'{pre} plan --goal "…"', WHY_SPLIT))
     if task.get("status") == "done" and task.get("commit"):
         steps.append((f"git -C {root} show {task['commit']}", WHY_EYES))
     return steps
