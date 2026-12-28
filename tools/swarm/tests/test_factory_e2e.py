@@ -151,6 +151,10 @@ class TestFactory(Factory):
         self.assertEqual(
             [m["met"] for m in self.task()["acceptance_marks"]],
             ["yes", "yes"])
+        # Отметки исполнителя дошли: отчёт разобран целиком (FAC-019).
+        journal = (self.state.dir / "log" / "run.jsonl").read_text("utf-8")
+        self.assertNotIn("acceptance_undeclared",
+                         [json.loads(x)["kind"] for x in journal.splitlines()])
         rows = self.rows("implement")
         self.assertEqual([r["engine"] for r in rows], ["opencode"] * 2)
         for row in rows:

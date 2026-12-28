@@ -1,0 +1,76 @@
+# Фабричный стенд: Claude ставит задачи и ревьюит, DeepSeek через OpenRouter
+# пишет код. Обоснование — 17-code-factory-plan.md, порядок — README.md рядом.
+# Помеченное «СВОЁ» обязано измениться под репозиторий.
+
+# --- Гейт. СВОЁ. То, что делает CI, от дешёвого к дорогому. -------------
+gate_command = ["sh", "-c", "set -e; npm run lint; npm test"]
+gate_timeout = 1800
+gate_reuse = true
+
+# --- Роли ---------------------------------------------------------------
+executor_engine = "opencode"
+executor_model = "deepseek/deepseek-v4.1-flash-1214"
+opencode_steps = 80
+# Вместо эскалации — два раунда более сильного исполнителя.
+executor_ladder = ["claude:sonnet"]
+ladder_rounds = 2
+
+review_engine = "claude"
+review_model = "opus"
+confirm_model = "opus"
+confirm_lens = "security"    # второй взгляд, а не второй образец
+plan_model = "opus"
+
+# --- Приёмка ------------------------------------------------------------
+max_iterations = 3
+confirmations = 2
+acceptance_check = true      # отметка на каждый пункт приёмки
+minor_fix_rounds = 0         # 1 — раунд доводки по мелочам; решает владелец
+
+# СВОЁ. Правится только файл, названный в paths задачи явно. Сюда входит всё,
+# что исполняет или читает гейт: иначе исполнитель чинит гейт вместо кода.
+# Сопоставление — fnmatch: `*` захватывает и `/`, поэтому `*package.json`
+# закрывает и корень, и вложенные пакеты, а `**/x` корень пропускает.
+# swarm.toml и .swarm/ здесь бесполезны: страж границ их не судит.
+protected_paths = ["test/**", "tests/**", "*/test/**", "*/tests/**",
+                   "*__tests__/**", "*.spec.*", "*.test.*", "scripts/**",
+                   "*/scripts/**", "*package.json", "*package-lock.json",
+                   "*.npmrc", "*tsconfig*.json", "*eslint.config.*",
+                   "*.eslintrc*", "*jest*.config.*", "*jest*.json",
+                   "*vite*.config.*", "*babel.config.*", ".github/**",
+                   ".gitlab-ci.yml", ".githooks/**", "*CLAUDE.md",
+                   "*AGENTS.md"]
+
+# --- Деньги -------------------------------------------------------------
+# total считает все роли, Claude тоже; ключ OpenRouter платит за исполнителя.
+spending = "capped"
+total_budget_usd = 25.0
+executor_budget_usd = 0.60
+review_budget_usd = 1.50
+plan_budget_usd = 2.0
+
+# --- Лейны --------------------------------------------------------------
+# Приложение поднимается целиком: юниты проходят и при сломанной сборке
+# зависимостей (Restate CP-010, три раунда вслепую).
+[[gate_lanes]]
+name = "boot"
+command = ["sh", "-c", "npm run build && node scripts/boot-smoke.js"]
+when = "always"
+
+# Дорогой набор — только когда задача трогает его код.
+[[gate_lanes]]
+name = "integration"
+command = ["npm", "run", "test:integration"]
+paths = ["src/**"]
+
+# --- OpenRouter ---------------------------------------------------------
+[openrouter]
+code = "allow"               # умолчание "deny"; решение владельца репозитория
+data_collection = "deny"
+zdr = false
+
+[openrouter.models."deepseek/deepseek-v4.1-flash-1214"]
+# Свой endpoint `deepseek` при data_collection = "deny" отвечает 404.
+# Провайдер и цена сверены 2026-12-27; перед прогоном — `doctor --live`.
+order = ["doubleword/fp8"]
+price = [0.05, 0.30, 0.002]  # $ за 1 млн: вход, выход, чтение кэша

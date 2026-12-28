@@ -194,18 +194,23 @@ def report_in(text: str) -> dict[str, Any] | None:
 
     Сканируем кандидатов с конца и берём первый разобравшийся — так
     случайный `{` из примера кода в преамбуле не может подменить отчёт.
+    Объект с `status`, который его содержит, важнее: у отметок приёмки
+    `status` свой, и отчётом становилась последняя отметка (FAC-019).
     """
     dec = json.JSONDecoder()
+    found: dict[str, Any] | None = None
+    end = 0
     for i in range(len(text) - 1, -1, -1):
         if text[i] != "{":
             continue
         try:
-            cand, _ = dec.raw_decode(text[i:])
-        except ValueError:
+            cand, stop = dec.raw_decode(text, i)
+        except (ValueError, RecursionError):
             continue
-        if isinstance(cand, dict) and "status" in cand:
-            return cand
-    return None
+        if (isinstance(cand, dict) and "status" in cand
+                and (found is None or stop > end)):
+            found, end = cand, stop
+    return found
 
 
 def extract_report(stream: str) -> dict[str, Any] | None:

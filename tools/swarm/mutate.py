@@ -741,6 +741,11 @@ MUTATIONS = [
      """        if self._mutating_owner == me:""",
      """        if self._mutating_owner is not None:""",
      "test_inbox"),
+    ("отчёт: последняя отметка приёмки подменяет отчёт",
+     "swarm/parsing.py",
+     "                and (found is None or stop > end)):",
+     "                and found is None):",
+     "test_agents"),
     ("отчёт: не-объект JSON в потоке снова роняет разбор",
      "swarm/parsing.py",
      '''        if not isinstance(ev, dict):
