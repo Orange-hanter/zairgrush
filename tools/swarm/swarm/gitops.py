@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import hashlib
 import itertools
@@ -32,6 +33,8 @@ import pathsafe  # noqa: E402
 import state as state_mod  # noqa: E402
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from loop_types import LoopLike
 
 
@@ -39,6 +42,14 @@ def config_text(root: str | pathlib.Path) -> str | None:
     """Текст swarm.toml; None — файла нет."""
     path = pathlib.Path(root) / "swarm.toml"
     return path.read_text("utf-8", "replace") if path.is_file() else None
+
+
+def config_diff(before: str | None, after: str | None) -> str:
+    """Изменённые строки swarm.toml без секретов — для журнала и экрана."""
+    lines = difflib.unified_diff((before or "").splitlines(),
+                                 (after or "").splitlines(), lineterm="", n=0)
+    diff = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
+    return helpers.scrub("\n".join(diff))[:1500]
 
 
 def sh(loop: LoopLike, cmd: list[str], timeout: float = 900,
@@ -664,6 +675,21 @@ def commit(loop: LoopLike, task: dict[str, Any]) -> str | None:
     loop.head_before = loop.sh(["git", "rev-parse", "HEAD"]).stdout.strip()
     return loop.sh(["git", "rev-parse", "--short", "HEAD"]).stdout.strip()
 
+def marks(root: str | pathlib.Path, paths: Iterable[str]) -> dict[str, str]:
+    """Отпечатки содержимого; удалённый или нечитаемый файл — пустая строка."""
+    out = {}
+    for name in paths:
+        path = pathlib.Path(root) / name
+        try:
+            data = (os.fsencode(path.readlink()) if path.is_symlink()
+                    else path.read_bytes())
+        except OSError:
+            out[name] = ""
+        else:
+            out[name] = hashlib.sha256(data).hexdigest()
+    return out
+
+
 def cleanup(loop: LoopLike, task: dict[str, Any], reason: str) -> str | None:
     """Терминальный исход оставляет worktree чистым (§5.5.1).
 
@@ -689,8 +715,15 @@ def cleanup(loop: LoopLike, task: dict[str, Any], reason: str) -> str | None:
     """
     stashable = [p for p in loop.state.changed_files()
                  if not state_mod.owned_by_loop(p)]
+    # Правка оператора, которой задача не касалась, остаётся в дереве.
+    now = marks(loop.state.root, stashable)
+    stashable = [p for p in stashable if loop.dirt_marks.get(p) != now[p]]
     if not stashable:
         return None
+    if mixed := sorted(loop.dirt_marks.keys() & set(stashable)):
+        # Правки оператора и задачи в одном файле не разделить.
+        loop.state.log("stash_mixed", task=task["id"], files=mixed)
+        loop.ui(f"    в стэш вместе с работой ушли ваши правки: {', '.join(mixed)}")
     loop.sh(["git", "reset", "-q"])
     label = f"swarm:{task['id']}-{reason}"
         # Стеш ПОИМЁННО, а не «всё с исключениями»: явный pathspec с

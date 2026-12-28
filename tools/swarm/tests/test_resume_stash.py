@@ -116,6 +116,22 @@ class TestResume(StashCase):
         self.assertEqual(self.events("scope_violation")[0]["unexpected"],
                          ["stray.py"])
 
+    def test_untouched_operator_edit_stays_in_the_tree(self):
+        """Прогон с --force поверх правок человека (FAC-017)."""
+        (self.root / "notes.txt").write_text("моё\n")
+        self.assertEqual(self.go(verdicts=[CHANGES]), "blocked")
+        self.assertEqual((self.root / "notes.txt").read_text(), "моё\n")
+        sha = self.stashes()[0]
+        self.assertEqual(self.git("stash", "show", "--name-only",
+                                  "--include-untracked", sha).split(), ["mod.py"])
+        self.assertEqual(self.events("stash_mixed"), [])
+
+    def test_operator_file_changed_by_the_task_is_stashed_and_named(self):
+        self.write(mod="моё\n")
+        self.assertEqual(self.go(verdicts=[CHANGES]), "blocked")
+        self.assertEqual(self.events("stash_mixed")[0]["files"], ["mod.py"])
+        self.assertEqual(self.git("show", "stash@{0}:mod.py"), "x = 1\n")
+
     def test_plain_retry_starts_clean(self):
         sha = self.stash(new="n = 1\n")
         self.cli("retry", "t1", "--from-stash")

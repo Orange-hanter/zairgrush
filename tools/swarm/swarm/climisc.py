@@ -651,6 +651,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
     st = cli.state_mod.SwarmState(args.root)
     data = st.load_tasks()
     tasks = data.get("tasks", [])
+    gitops = cli.load_mod("gitops")
+    source = gitops.config_text(args.root)
     cfg = cli.load_config(args.root)
     if getattr(args, "from_file", None):
         return _apply_plan(args, st, cfg, *_plan_from_file(args, tasks))
@@ -660,6 +662,14 @@ def cmd_plan(args: argparse.Namespace) -> int:
     files, suite = planner.repo_map(pathlib.Path(args.root),
                                     cfg.get("gate_command"),
                                     cli.load_mod("engines").gate_env(cfg))
+    # Тесты стенда пишет модель, а конфиг читает следующая команда (FAC-016).
+    after = gitops.config_text(args.root)
+    if after != source:
+        diff_text = gitops.config_diff(source, after)
+        st.log("config_changed", command=args.cmd, diff=diff_text)
+        print("swarm.toml изменён, пока шли тесты стенда; план не строится. "
+              f"Проверьте файл и повторите команду:\n{diff_text}", file=sys.stderr)
+        return 2
 
     if args.cmd == "plan":
         # Память (E9): уроки прошлых прогонов по этой цели — тупики

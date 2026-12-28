@@ -15,7 +15,6 @@
 
 import contextlib
 import datetime as dt
-import difflib
 import hashlib
 import pathlib
 import subprocess
@@ -38,7 +37,6 @@ import duel  # noqa: E402
 import engines  # noqa: E402 — константы движков/плеч, кругов импорта нет
 import findings as findings_mod  # noqa: E402
 import gitops  # noqa: E402
-import helpers  # noqa: E402
 import ladder  # noqa: E402
 import memory as memory_mod  # noqa: E402
 import obs  # noqa: E402
@@ -171,6 +169,7 @@ class Loop:
         self.ui = ui or (lambda *_a, **_k: None)
         self.pre_existing: set[str] = set()  # дерево до старта задачи
         self.run_dirt: set[str] = set()  # дерево до старта ПРОГОНА
+        self.dirt_marks: dict[str, str] = {}  # содержимое pre_existing
         self.polish_rounds = 0
         self.finding_rows: list[dict[str, Any]] = []
         self.head_before: str | None = None  # история до старта задачи
@@ -421,11 +420,7 @@ class Loop:
         if self.config_changed or after == before:
             return self.config_changed
         self.config_changed = True
-        lines = difflib.unified_diff(
-            (before or "").splitlines(), (after or "").splitlines(), lineterm="", n=0
-        )
-        diff = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
-        text = helpers.scrub("\n".join(diff))[:1500]
+        text = gitops.config_diff(before, after)
         self.state.log("config_changed", task=self._last_task, diff=text)
         self.ui("    swarm.toml изменён за время прогона:")
         for line in text.splitlines():
@@ -767,6 +762,7 @@ class Loop:
         # откату не подлежит: иначе незакоммиченная работа человека
         # уничтожается безвозвратно при первом же нарушении границ.
         self.pre_existing = set(self.state.changed_files())
+        self.dirt_marks = gitops.marks(self.state.root, self.pre_existing)
         if self.pre_existing:
             # Факт в журнал: страж границ эти файлы дальше не видит, и
             # оператор обязан знать, что задача пошла поверх его правок.

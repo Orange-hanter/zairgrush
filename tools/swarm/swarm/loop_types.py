@@ -22,6 +22,7 @@ class LoopLike(Protocol):
 
     pre_existing: set[str]
     run_dirt: set[str]
+    dirt_marks: dict[str, str]
     head_before: str | None
     state_before: str | None
     git_meta_before: dict[tuple[str, str, str], list[str]] | None
