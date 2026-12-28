@@ -91,7 +91,7 @@ def listing(names: list[str]) -> str:
 
 
 def suite(root: pathlib.Path, gate_command: Any, timeout: float,
-          env: dict[str, str] | None = None) -> str:
+          env: dict[str, str] | None) -> str:
     """Состояние тестов стенда: его гейт, а без гейта — unittest."""
     cmd = (gate_command if isinstance(gate_command, list) and gate_command
            else ["python3", "-m", "unittest", "discover",

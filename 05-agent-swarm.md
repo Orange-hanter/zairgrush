@@ -1135,9 +1135,10 @@ any task: `swarm.toml` (the orchestrator↔operator contract) and
   what the review budget is for.
 
 Not judging is not the same as not noticing (FAC-016). The loop compares
-`swarm.toml` before and after every executor call. A difference is journaled
-as `config_changed` with the changed lines, the current task finishes on the
-config already in memory, and the queue stops before the next task: an edit
+`swarm.toml` with its text at the start of the run after every task and quota
+pause: the writer may be the executor or a model-written test run by the gate.
+A difference is journaled as `config_changed` with the changed lines, the task
+finishes on the config already in memory, and the queue stops: an edit
 of `gate_command`, the caps or `openrouter.code` would otherwise take effect
 on the next run unseen. The loop does not claim who made the edit.
 
@@ -2380,7 +2381,7 @@ verdict = retry (§4.2). Подтверждены владельцем 2026-09-1
 
 ### v0.70 (2026-12-28)
 
-- §5.5.3: `swarm.toml` changed during an executor call is journaled
+- §5.5.3: `swarm.toml` changed during a run is journaled
   (`config_changed`) and stops the queue before the next task; `gate_env`
   keeps operator secrets out of model-written tests (FAC-016).
 

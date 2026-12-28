@@ -179,7 +179,8 @@ class Loop:
         # передаёт свои настройки следующей как исходные.
         self.git_meta_before: gitops.GitMeta | None = None
         self.git_tamper = ""  # настройки git подменены: прогон встаёт
-        self.config_changed = False  # swarm.toml сменился за вызов исполнителя
+        self.config_changed = False  # swarm.toml сменился за прогон
+        self.config_before: str | None = None
         # Отпечаток дерева последнего зелёного гейта (gitops.gate).
         self.gate_green: str | None = None
         self.gate_green_tail = ""
@@ -401,41 +402,37 @@ class Loop:
         # При продолжении из стэша тоже: плечи расходятся от чистого дерева.
         solo = self._ladder_base or task.get("resume_stash")
         plan = None if solo else duel.plan(self.config, task["id"])
-        before = self._config_text()
-        try:
-            if plan is None:
-                return _rc_implement_with_quota_wait(self, task, feedback, iteration)
-            return self._duel_implement(plan, task, feedback, iteration)
-        finally:
-            self._note_config_change(task, iteration, before)
+        if plan is None:
+            return _rc_implement_with_quota_wait(self, task, feedback, iteration)
+        return self._duel_implement(plan, task, feedback, iteration)
 
     def _config_text(self) -> str | None:
         """Текст swarm.toml; None — файла нет."""
         path = pathlib.Path(self.state.root) / "swarm.toml"
         return path.read_text("utf-8", "replace") if path.is_file() else None
 
-    def _note_config_change(
-        self, task: dict[str, Any], iteration: int, before: str | None
-    ) -> None:
-        """Конфиг петли сменился за вызов исполнителя (FAC-016).
+    def _note_config_change(self, task: dict[str, Any]) -> bool:
+        """Конфиг петли сменился за время задачи (FAC-016).
 
         Страж границ swarm.toml не судит, а новый конфиг подействует со
-        следующего прогона: команда гейта, потолки, адресат кода. Кто
-        правил — исполнитель или оператор, отсюда не видно.
+        следующего прогона: команда гейта, потолки, адресат кода. Эталон —
+        начало прогона: написать в файл может и тест модели из гейта, не
+        только исполнитель. Кто правил, отсюда не видно.
         """
-        after = self._config_text()
-        if after == before:
-            return
+        before, after = self.config_before, self._config_text()
+        if self.config_changed or after == before:
+            return self.config_changed
         self.config_changed = True
         lines = difflib.unified_diff(
             (before or "").splitlines(), (after or "").splitlines(), lineterm="", n=0
         )
         diff = [x for x in lines if not x.startswith(("---", "+++", "@@"))]
         text = helpers.scrub("\n".join(diff))[:1500]
-        self.state.log("config_changed", task=task["id"], round=iteration, diff=text)
-        self.ui("    swarm.toml изменён, пока работал исполнитель:")
+        self.state.log("config_changed", task=task["id"], diff=text)
+        self.ui("    swarm.toml изменён за время задачи:")
         for line in text.splitlines():
             self.ui(f"      {line}")
+        return True
 
     def _duel_implement(
         self, plan: dict[str, Any], task: dict[str, Any], feedback: Any, iteration: int
@@ -1736,6 +1733,7 @@ class Loop:
         # Эталон настроек снимет первая задача прогона и он один до конца.
         self.git_meta_before = None
         self.config_changed = False
+        self.config_before = self._config_text()
         dropped = engines.gate_dropped(self.config)
         if dropped:
             self.state.log("gate_env_scrubbed", names=dropped)
@@ -1801,6 +1799,7 @@ class Loop:
                 self._rescue(task, "прервано человеком")
                 raise
             except Exception as e:
+                self._note_config_change(task)
                 if quota_exception(e):
                     # Не авария: задача уже возвращена в pending, работа в
                     # stash (_review_with_quota_wait). _rescue здесь
@@ -1835,6 +1834,8 @@ class Loop:
                         f"причина: {str(e)[:120]}"
                     )
                     time.sleep(wait_s)
+                    if self._note_config_change(task):
+                        break
                     continue
                 # убивать очередь; задача обязана остаться разбираемой
                 log.exception("задача упала", extra={"swarm_task": task["id"]})
@@ -1842,6 +1843,8 @@ class Loop:
                 self._memory_record(task)
                 self.refresh_board()
                 break
+            finally:
+                self._note_config_change(task)
             self.refresh_board()
             if self.git_tamper:
                 break

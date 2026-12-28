@@ -9,12 +9,13 @@ import sys
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "swarm")]
 
-import clirun
-import taskspec
-import verify
-from test_ladder import DONE, FakeAgents, RepoCase, engines, lp
+import clirun  # noqa: E402
+import taskspec  # noqa: E402
+import verify  # noqa: E402
+from test_ladder import DONE, FakeAgents, RepoCase, engines, lp  # noqa: E402
 
 SECRETS = {"SWARM_T_API_KEY": "k1", "SWARM_T_TOKEN": "k2",
            "SWARM_T_PLAIN": "p", "SWARM_T_URL": "postgres://u:pw@h/db"}
@@ -89,12 +90,12 @@ class ConfigEditor(FakeAgents):
 
 
 class TestConfigChange(RepoCase):
-    def queue(self, edit):
+    def queue(self, edit, gate=("true",)):
         self.state.save_tasks({"goal": "цель", "tasks": [
             {"id": t, "title": t, "spec": "s", "acceptance": ["ок"],
              "paths": ["mod.py"], "status": "pending"} for t in ("t1", "t2")]})
         (self.root / "swarm.toml").write_text('gate_command = ["false"]\n')
-        cfg = {"gate_command": ["true"], "confirmations": 1,
+        cfg = {"gate_command": list(gate), "confirmations": 1,
                "executor_model": "kimi:base"}
         agents = ConfigEditor(self.root, cfg, [DONE, DONE], [])
         agents.edit = edit
@@ -108,9 +109,15 @@ class TestConfigChange(RepoCase):
                          clirun.EXIT_NEEDS_HUMAN)
         rows = [r for r in map(json.loads, self.state.journal_path.read_text()
                                .splitlines()) if r["kind"] == "config_changed"]
-        self.assertEqual([(r["task"], r["round"]) for r in rows], [("t1", 1)])
+        self.assertEqual([r["task"] for r in rows], ["t1"])
         self.assertIn('+gate_command = ["true"]', rows[0]["diff"])
         self.assertIn('-gate_command = ["false"]', "\n".join(self.said))
+
+    def test_edit_by_a_model_written_test_is_noticed(self):
+        """Файл правит команда гейта, а не исполнитель."""
+        results = self.queue(None, [
+            "sh", "-c", "echo 'gate_timeout = 1' >> swarm.toml"])
+        self.assertEqual(results, {"t1": "done", "_config": "changed"})
 
     def test_untouched_config_changes_nothing(self):
         self.assertEqual(self.queue(None), {"t1": "done", "t2": "done"})

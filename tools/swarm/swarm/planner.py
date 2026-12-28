@@ -36,6 +36,7 @@ if _HERE not in sys.path:
 # берётся ТА ЖЕ копия модуля — а с ней и тот же детектор квоты. Класс
 # QuotaExceededError теперь единый в verdicts.py, но лишние копии loop
 # всё равно не нужны; см. verdicts.quota_exception.
+import engines  # noqa: E402
 import loop  # noqa: E402 — каталог добавлен строкой выше
 import obs  # noqa: E402 — каталог добавлен строкой выше
 import taskspec  # noqa: E402 — каталог добавлен строкой выше
@@ -84,8 +85,8 @@ def metric(root: str | pathlib.Path | None = None, **row: Any) -> None:
 
 
 def repo_map(stand: str | pathlib.Path,
-             gate_command: Any = None,
-             env: dict[str, str] | None = None) -> tuple[str, str]:
+             gate_command: Any,
+             env: dict[str, str] | None) -> tuple[str, str]:
     """Карта репозитория для планировщика: файлы и состояние тестов."""
     stand = pathlib.Path(stand)
     return (taskspec.listing(taskspec.files(stand)),
@@ -1017,7 +1018,11 @@ def main() -> int:
     stand = pathlib.Path(args.stand)
     data = json.loads(pathlib.Path(args.tasks).read_text())
     tasks = data["tasks"]
-    files, suite = repo_map(stand)
+    import cli  # noqa: PLC0415 — cli грузит планировщик, наверху был бы круг
+
+    cfg = cli.load_config(stand)
+    files, suite = repo_map(stand, cfg.get("gate_command"),
+                            engines.gate_env(cfg))
 
     if args.mode == "plan":
         prompt = plan_prompt(args.goal, tasks, files, suite)

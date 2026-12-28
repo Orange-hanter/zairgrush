@@ -53,12 +53,8 @@ MUTATIONS = [
      "test_gate_env"),
     ("конфиг петли: подмена исполнителем не замечается",
      "swarm/loop.py",
-     """        if after == before:
-            return
-        self.config_changed = True""",
-     """        if True:
-            return
-        self.config_changed = True""",
+     "        if self.config_changed or after == before:",
+     "        if True:",
      "test_gate_env"),
     ("конфиг петли: следующая задача стартует",
      "swarm/loop.py",
