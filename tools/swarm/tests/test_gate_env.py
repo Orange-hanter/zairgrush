@@ -154,6 +154,19 @@ class TestConfigChange(RepoCase):
         self.assertIn('"_config": "changed"', out.getvalue())
         self.assertEqual(self.state.load_tasks()["tasks"][0]["status"], "pending")
 
+    def test_plan_refuses_when_tests_edit_the_config(self):
+        (self.root / "swarm.toml").write_text(
+            'gate_command = ["sh", "-c", "echo gate_timeout=1 >> swarm.toml"]\n')
+        planner = clirun.cli.load_mod("planner")
+        with (mock.patch.object(planner, "plan_with_retry") as asked,
+              contextlib.redirect_stderr(io.StringIO()) as err):
+            code = clirun.cli.main(
+                ["--root", str(self.root), "plan", "--goal", "цель"])
+        self.assertEqual(code, 2)
+        self.assertIn("+gate_timeout=1", err.getvalue())
+        self.assertIn("config_changed", self.state.journal_path.read_text())
+        asked.assert_not_called()
+
     def test_untouched_config_changes_nothing(self):
         self.assertEqual(self.queue(None), {"t1": "done", "t2": "done"})
 
