@@ -21,6 +21,7 @@ if _HERE not in sys.path:
 
 import boundarynote  # noqa: E402
 import closecheck  # noqa: E402
+import engines  # noqa: E402
 import modlock  # noqa: E402
 import orconfig  # noqa: E402
 import parsing as parsing_mod  # noqa: E402
@@ -568,7 +569,8 @@ def review(agents: AgentsLike, task: dict[str, Any], gate_tail: str, iteration: 
         results = vf.run_requests(
             requests, agents.state.root,
             refuse=(reviewtools.refuse_request if engine == "openrouter"
-                    else None))
+                    else None),
+            env=engines.gate_env(agents.config))
         # Сравниваем ДО и ПОСЛЕ: список изменённых файлов сам по себе
         # всегда содержит работу исполнителя и ничего не говорит о том,
         # напортили ли проверки.

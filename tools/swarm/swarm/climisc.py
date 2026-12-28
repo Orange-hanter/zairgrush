@@ -510,6 +510,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         )
         print(f"[ПРОБЛ] gate: {gate_cmd!r} — нужен СПИСОК аргументов")
+    engines = cli.load_mod("engines")
+    env_error = engines.gate_env_error(cfg)
+    if env_error:
+        checks.append((False, "gate_env", env_error))
+    elif dropped := engines.gate_dropped(cfg):
+        print(f"[  ok ] гейт не увидит переменных: {', '.join(dropped)}")
     lanes = cfg.get("gate_lanes") or []
     for lane in lanes:
         scope = ("всегда" if lane.get("when") == "always"
@@ -652,7 +658,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         print("нужна --goal или --from", file=sys.stderr)
         return 2
     files, suite = planner.repo_map(pathlib.Path(args.root),
-                                    cfg.get("gate_command"))
+                                    cfg.get("gate_command"),
+                                    cli.load_mod("engines").gate_env(cfg))
 
     if args.cmd == "plan":
         # Память (E9): уроки прошлых прогонов по этой цели — тупики

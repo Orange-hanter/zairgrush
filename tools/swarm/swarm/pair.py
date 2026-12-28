@@ -57,6 +57,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import duel  # noqa: E402
+import engines  # noqa: E402
 
 ARMS = ("a", "b")
 
@@ -156,6 +157,7 @@ def run_arm(state: Any, cfg_arm: dict[str, Any], task: dict[str, Any],
                 r = subprocess.run(
                     cmd, cwd=wt, capture_output=True, text=True, check=False,
                     timeout=int(cfg_arm.get("gate_timeout", 900)),
+                    env=engines.gate_env(cfg_arm),
                 )
                 facts["gate"] = r.returncode == 0
         state.log("pair_arm", task=tid, **facts)

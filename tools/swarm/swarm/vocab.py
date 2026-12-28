@@ -81,6 +81,8 @@ KIND_RU = {
     "guard_installed": "git-страж подключён",
     "guard_failed": "git-страж не установлен",
     "env_scrubbed": "секреты убраны из окружения исполнителя",
+    "gate_env_scrubbed": "секреты убраны из окружения проверок",
+    "config_changed": "swarm.toml изменён во время работы исполнителя",
     "verdict_salvaged": "вердикт добыт из потока",
     "tests_authored": "тесты написаны независимо",
     "tests_not_authored": "независимых тестов не получилось",

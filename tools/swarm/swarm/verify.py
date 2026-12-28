@@ -163,6 +163,7 @@ def sanitize_output(text: str | None) -> str:
 def run_requests(requests: list[dict[str, Any]] | None, cwd: str,
                  max_requests: int = MAX_REQUESTS,
                  refuse: Callable[[dict[str, Any]], str | None] | None = None,
+                 env: dict[str, str] | None = None,
                  ) -> list[dict[str, Any]]:
     """Исполнить разрешённые запросы. Возвращает список результатов —
     отклонённые тоже попадают в вывод, чтобы ревьюер понял, почему пусто.
@@ -185,7 +186,8 @@ def run_requests(requests: list[dict[str, Any]] | None, cwd: str,
         t0 = time.time()
         try:
             proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                                  timeout=CMD_TIMEOUT, check=False)
+                                  timeout=CMD_TIMEOUT, check=False,
+                                  env=env)
             out = sanitize_output((proc.stdout or "") + (proc.stderr or "")).strip()
             entry.update(status="ok", exit_code=proc.returncode,
                          output=out[-2000:], dur_s=round(time.time() - t0, 1))

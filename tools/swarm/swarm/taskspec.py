@@ -90,7 +90,8 @@ def listing(names: list[str]) -> str:
                               sorted(counts.items())[:MAX_FILES])])
 
 
-def suite(root: pathlib.Path, gate_command: Any, timeout: float) -> str:
+def suite(root: pathlib.Path, gate_command: Any, timeout: float,
+          env: dict[str, str] | None = None) -> str:
     """Состояние тестов стенда: его гейт, а без гейта — unittest."""
     cmd = (gate_command if isinstance(gate_command, list) and gate_command
            else ["python3", "-m", "unittest", "discover",
@@ -100,7 +101,7 @@ def suite(root: pathlib.Path, gate_command: Any, timeout: float) -> str:
     try:
         r = subprocess.run([str(c) for c in cmd], capture_output=True,
                            text=True, errors="replace", cwd=root,
-                           timeout=timeout, check=False)
+                           timeout=timeout, check=False, env=env)
     except subprocess.TimeoutExpired:
         # Зависший сьют не имеет права вешать `swarm plan`/`go`: в промпт
         # идёт честное «неизвестно» вместо вечного молчаливого ожидания.

@@ -84,11 +84,12 @@ def metric(root: str | pathlib.Path | None = None, **row: Any) -> None:
 
 
 def repo_map(stand: str | pathlib.Path,
-             gate_command: Any = None) -> tuple[str, str]:
+             gate_command: Any = None,
+             env: dict[str, str] | None = None) -> tuple[str, str]:
     """Карта репозитория для планировщика: файлы и состояние тестов."""
     stand = pathlib.Path(stand)
     return (taskspec.listing(taskspec.files(stand)),
-            taskspec.suite(stand, gate_command, SUITE_TIMEOUT))
+            taskspec.suite(stand, gate_command, SUITE_TIMEOUT, env))
 
 
 # Одно правило на оба промпта: replan сужает приёмку так же легко, как plan.

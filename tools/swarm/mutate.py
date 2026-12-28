@@ -34,6 +34,39 @@ SW = pathlib.Path(__file__).resolve().parent
 
 # (имя, файл, было, стало, чем обязана ловиться)
 MUTATIONS = [
+    # --- FAC-016: окружение проверок и правка конфига ---
+    ("окружение гейта: scrubbed не действует",
+     "swarm/engines.py",
+     """if k not in dropped} if dropped else None""",
+     """if k not in dropped} if False else None""",
+     "test_gate_env"),
+    ("окружение гейта: gate_pass_env не читается",
+     "swarm/engines.py",
+     """sorted(_scrubbed(config.get("gate_pass_env", [])))""",
+     "sorted(_scrubbed([]))",
+     "test_gate_env"),
+    ("окружение гейта: проверки ревьюера видят секреты",
+     "swarm/verify.py",
+     """timeout=CMD_TIMEOUT, check=False,
+                                  env=env)""",
+     "timeout=CMD_TIMEOUT, check=False)",
+     "test_gate_env"),
+    ("конфиг петли: подмена исполнителем не замечается",
+     "swarm/loop.py",
+     """        if after == before:
+            return
+        self.config_changed = True""",
+     """        if True:
+            return
+        self.config_changed = True""",
+     "test_gate_env"),
+    ("конфиг петли: следующая задача стартует",
+     "swarm/loop.py",
+     """            if self.config_changed:
+                break
+            if batch""",
+     """            if batch""",
+     "test_gate_env"),
     # --- RSF-017: продолжение из стэша ---
     ("из стэша: применяется до baseline-гейта",
      "swarm/loop.py",
