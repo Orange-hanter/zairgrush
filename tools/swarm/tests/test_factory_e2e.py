@@ -32,6 +32,9 @@ call = len(list(out.glob("claude-*.txt")))
 (out / f"claude-{call}.txt").write_text(sys.stdin.read())
 verdicts = json.loads((out / "verdicts.json").read_text())
 item = verdicts[call]
+if "refusal" in item:
+    print(json.dumps(item["refusal"]))
+    sys.exit(1)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "structured_output": item["verdict"], "usage": {},
                   "total_cost_usd": item["cost"],
@@ -161,6 +164,27 @@ class TestFactory(Factory):
             self.assertAlmostEqual(row["cost_usd"], RUN_COST)
         self.assertEqual(self.state.total_spend(),
                          round(2 * RUN_COST + sum(CLAUDE_COSTS), 2))
+
+    def test_exhausted_claude_window_pauses_the_task(self):
+        """Окно Claude кончилось на ревью: ожидание и пауза, не авария."""
+        refusal = {"type": "result", "subtype": "success", "is_error": True,
+                   "api_error_status": 429, "terminal_reason": "api_error",
+                   "result": "You've hit your 5-hour limit · resets 3:20am",
+                   "usage": {}, "total_cost_usd": 0}
+        (self.out / "verdicts.json").write_text(
+            json.dumps([{"refusal": refusal}] * 2))
+        cfg = config(review_engine="claude", quota_backoff_s=[0])
+
+        with self.assertRaisesRegex(Exception, "5-hour limit"):
+            self.run_loop(cfg)
+
+        self.assertEqual(self.task()["status"], "pending")
+        self.assertTrue(self.task()["stash"])
+        journal = (self.state.dir / "log" / "run.jsonl").read_text("utf-8")
+        kinds = [json.loads(x)["kind"] for x in journal.splitlines()]
+        self.assertIn("quota_wait", kinds)
+        self.assertIn("quota_pause", kinds)
+        self.assertNotIn("review_failed", kinds)
 
     def test_openrouter_review_uses_only_named_models_with_provider(self):
         approve = reply(("submit_verdict", verdict()))

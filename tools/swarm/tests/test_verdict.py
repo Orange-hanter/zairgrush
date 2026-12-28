@@ -136,6 +136,18 @@ class TestQuotaDetection(unittest.TestCase):
             self.assertIsNotNone(lp.quota_error({"is_error": True, "result": msg}),
                                  msg)
 
+    def test_five_hour_window_by_status(self):
+        """Конверт снят живьём 2026-12-28: меток квоты в тексте нет (FAC-020)."""
+        msg = lp.quota_error({
+            "is_error": True, "subtype": "success", "api_error_status": 429,
+            "terminal_reason": "api_error", "total_cost_usd": 0,
+            "result": "You've hit your 5-hour limit · resets 3:20am "
+                      "(Europe/Minsk)"})
+        self.assertIn("5-hour limit", msg)
+        self.assertEqual(lp.parse_quota_reset(msg).strftime("%H:%M"), "03:20")
+        self.assertIsNotNone(lp.quota_error(
+            {"is_error": True, "api_error_status": 429, "result": None}))
+
     def test_ordinary_error_is_not_quota(self):
         self.assertIsNone(lp.quota_error(
             {"is_error": True, "result": "Model returned malformed JSON"}))

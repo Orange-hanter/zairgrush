@@ -707,7 +707,9 @@ class Loop:
         self.state.set_status(tid, "pending", stash=stash)
         what = ("КРЕДИТ OpenRouter ИСЧЕРПАН" if credit else
                 f"БЮДЖЕТ ИСЧЕРПАН посреди задачи: ${spent} из ${budget}")
-        self.ui(f"    {what}; работа в stash, задача возвращена в очередь")
+        self.ui(f"    {what}; задача возвращена в очередь"
+                + (f", работа в stash, продолжить: swarm retry {tid} "
+                   f"--from-stash" if stash else ""))
         return "budget_stop"
 
     def _stash_conflict(self, task: dict[str, Any], error: str) -> str:
