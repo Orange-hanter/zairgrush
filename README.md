@@ -81,8 +81,9 @@ python3 -m pytest
 | [`11-architecture-diagrams.md`](11-architecture-diagrams.md) | Архитектура в диаграммах (Mermaid): роли и состояние, конечный автомат задачи, цепочка гейтов раунда, учёт раундов, контракт вердикта, потоки контекста, эскалации, память. Документ на английском. |
 | [`12-pilot-journal.md`](12-pilot-journal.md) | Журнал пилота (PILOT-1 на ZeusLogic, Rust): секции 19, 19a–19e и таблица «Все прогоны», вынесенные из 07 с сохранением нумерации. |
 | [`13-findings-taxonomy.md`](13-findings-taxonomy.md) | Единая таксономия находок: severity/category вердикта, kind журнала, словарь панели/адъюдикатора, disposition goldset и отображения между поверхностями. |
+| [`17-code-factory-plan.md`](17-code-factory-plan.md) | План фабрики кода: исполнитель на OpenRouter, постановка и ревью — Claude. |
 | [`tools/swarm/`](tools/swarm) | Реализация: CLI `swarm`, оркестратор, индексация кода (ctags/tree-sitter), JSON-схемы контрактов (`schemas/`), тесты (`pytest`). |
-| [`stands/`](stands) | Готовые стенды: эталонный `swarm.toml` и порядок развёртывания под конкретный репозиторий. Первый — [`stands/cod-doc/`](stands/cod-doc/README.md). |
+| [`stands/`](stands) | Готовые стенды: эталонный `swarm.toml` и порядок развёртывания под конкретный репозиторий. [`stands/cod-doc/`](stands/cod-doc/README.md) — под конкретный проект, [`stands/factory/`](stands/factory/README.md) — эталон фабрики на OpenRouter. |
 | [`docs/adr/`](docs/adr) | ADR — проекции таблицы `adr` в БД cod-doc (канон, ADR-025). `experiments/adr/` — заглушки со старыми именами файлов, переадресуют туда же. |
 | `experiments/findings.jsonl` | Сырой журнал наблюдений по экспериментам (см. `.gitignore` — рабочие стенды в git не попадают, только выводы). |
 
