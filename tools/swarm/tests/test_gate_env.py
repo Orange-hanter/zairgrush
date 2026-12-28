@@ -157,15 +157,22 @@ class TestConfigChange(RepoCase):
     def test_plan_refuses_when_tests_edit_the_config(self):
         (self.root / "swarm.toml").write_text(
             'gate_command = ["sh", "-c", "echo gate_timeout=1 >> swarm.toml"]\n')
-        planner = clirun.cli.load_mod("planner")
-        with (mock.patch.object(planner, "plan_with_retry") as asked,
+        # cli грузит свежую копию планировщика, подмена функции её не достанет:
+        # без фальшивого бинаря сломанная проверка звала бы настоящий claude.
+        fake = self.state.dir / "bin"
+        fake.mkdir()
+        (fake / "claude").write_text('#!/bin/sh\ntouch "$0.called"\nexit 1\n')
+        (fake / "claude").chmod(0o755)
+        path = f"{fake}{os.pathsep}{os.environ['PATH']}"
+        with (mock.patch.dict(os.environ, {"PATH": path}),
+              contextlib.redirect_stdout(io.StringIO()),
               contextlib.redirect_stderr(io.StringIO()) as err):
             code = clirun.cli.main(
                 ["--root", str(self.root), "plan", "--goal", "цель"])
         self.assertEqual(code, 2)
         self.assertIn("+gate_timeout=1", err.getvalue())
         self.assertIn("config_changed", self.state.journal_path.read_text())
-        asked.assert_not_called()
+        self.assertFalse((fake / "claude.called").exists())
 
     def test_untouched_config_changes_nothing(self):
         self.assertEqual(self.queue(None), {"t1": "done", "t2": "done"})
