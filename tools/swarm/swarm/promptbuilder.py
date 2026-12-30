@@ -16,6 +16,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import closecheck  # noqa: E402
+import contract  # noqa: E402
 import docctx  # noqa: E402
 import modlock  # noqa: E402
 from agents_types import AgentsLike  # noqa: E402
@@ -246,6 +247,7 @@ def handoff(agents: AgentsLike, task: dict[str, Any], feedback: str | None,
     # стабилен между её раундами, поэтому префикс-кэш промпта не рвёт.
     # Пусто по умолчанию — с выключенным флагом промпт байт-в-байт
     # прежний, и плечи E8/E10 остаются сравнимыми.
+    con = contract.executor_block(task)
     unc = f"\n{unclear.rstrip()}\n" if unclear else ""
     mem = f"\n{memory.rstrip()}\n" if memory else ""
     doc = f"\n{docs.rstrip()}\n" if docs else ""
@@ -260,7 +262,7 @@ parsed by machine.
 
 Acceptance:
 {acc}
-{unc}{doc}{mp}{fb}
+{con}{unc}{doc}{mp}{fb}
 ## Constraints
 - Do exactly what the spec asks, at the scope it sets. Do not add abstractions,
   helpers, handling for impossible cases, or backwards compatibility the task
@@ -433,7 +435,7 @@ retelling of the diff; `issue` is what is wrong and why, with no preamble.
 Спецификация: {task.get('spec') or task['title']}
 Acceptance:
 {acc}
-{decisions}{norms}"""
+{contract.reviewer_block(task)}{decisions}{norms}"""
     # Повтор после отказа — В САМОМ КОНЦЕ, за диффом: он свойство ОДНОГО
     # вызова, и в стабильном префиксе обнулял бы кэш всей задачи. Пустая
     # строка (первый вызов) не меняет ни байта — это закреплено тестом,

@@ -36,6 +36,7 @@ if _HERE not in sys.path:
 # берётся ТА ЖЕ копия модуля — а с ней и тот же детектор квоты. Класс
 # QuotaExceededError теперь единый в verdicts.py, но лишние копии loop
 # всё равно не нужны; см. verdicts.quota_exception.
+import contract  # noqa: E402
 import engines  # noqa: E402
 import loop  # noqa: E402 — каталог добавлен строкой выше
 import obs  # noqa: E402 — каталог добавлен строкой выше
@@ -181,6 +182,7 @@ def plan_prompt(goal: str, tasks: list[dict[str, Any]], files: str,
   механически.
 {SOURCE_RULE}
 {taskspec.SPEC_RULE}
+{contract.RULE}
 
 В поле analysis сначала рассуждай, потом формируй ops.
 """
@@ -236,6 +238,7 @@ feature-tests и задачи-заливки называет доказываю
 
 {SOURCE_RULE}
 {taskspec.SPEC_RULE}
+{contract.RULE}
 
 В поле analysis объясни, кто прав в споре и почему план оказался устаревшим.
 """
@@ -873,6 +876,7 @@ def validate_plan_diff(diff: dict[str, Any] | None,
             if _bad_deps(t):
                 errs.append(f"{where}: deps не список строк")
             errs.extend(f"{where}: {e}" for e in _skeleton_errors(t))
+            errs.extend(f"{where}: {e}" for e in contract.errors(t))
             errs.extend(f"{where}: {e}" for e in _dropped_errors(t))
             if _missing_ac_ref(t):
                 errs.append(f"{where}: ни один acceptance не называет "
@@ -907,6 +911,7 @@ def validate_plan_diff(diff: dict[str, Any] | None,
                 if _bad_deps(t):
                     errs.append(f"{where}: deps не список строк")
                 errs.extend(f"{where}: {e}" for e in _skeleton_errors(t))
+                errs.extend(f"{where}: {e}" for e in contract.errors(t))
                 # Проверяется итог слияния: source_ref мог прийти раньше, а
                 # новая acceptance — вернуть ранее отброшенный пункт.
                 if {"source_ref", "dropped_acceptance", "acceptance"} & set(t):
@@ -972,6 +977,8 @@ def plan_errors(diff: Any, tasks: list[dict[str, Any]],
     errs = validate_plan_diff(diff, tasks)
     if root is not None:
         errs += taskspec.ref_errors(diff, tasks, pathlib.Path(root))
+        errs += [f"{tid}: {e}" for _, tid, body in taskspec.bodies(diff)
+                 for e in contract.file_errors({**body, "id": tid}, root)]
     return errs
 
 

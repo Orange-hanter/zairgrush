@@ -75,6 +75,8 @@ def immediate_reason(config: dict[str, Any], task: dict[str, Any],
         return "no_milestone"
     if task.get("fix_of") or task.get("review") == "task":
         return "fix"
+    if task.get("contract"):
+        return "contract"
     paths = boundarynote.diff_files(diff)
     protected = boundarynote.normalize_protected(config.get("protected_paths"))
     if any(fnmatch.fnmatch(p, pat) for p in paths for pat in protected):

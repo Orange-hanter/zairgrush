@@ -216,6 +216,9 @@ class SwarmState:
         # с флагом второй поток, делящий экземпляр, проходил мимо flock.
         self._mutating_owner: int | None = None
         self._phases: list[dict[str, Any]] = []
+        # Файлы контракта (FAC-023): их писал не исполнитель, а сценариев
+        # тысячи строк — в дифф для ревьюера они не входят.
+        self.contract_paths: list[str] = []
 
     def _self_ignore(self, swarm_dir: str) -> None:
         """Состояние петли не должно выглядеть как чужие правки.
@@ -543,7 +546,9 @@ class SwarmState:
         """
         self.checked_git("add", "-A", "-N")
         return self.review_diff(self.diff_base(),
-                                paths=[".", *OWNED_EXCLUDE_PATHSPECS])
+                                paths=[".", *OWNED_EXCLUDE_PATHSPECS,
+                                       *(f":(top,exclude,literal){p}"
+                                         for p in self.contract_paths)])
 
     def total_spend(self) -> float:
         """Сколько уже стоил прогон. Считается по факту из метрик.

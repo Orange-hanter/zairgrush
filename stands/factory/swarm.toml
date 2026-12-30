@@ -24,6 +24,10 @@ confirm_model = "opus"
 confirm_lens = "security"    # второй взгляд, а не второй образец
 plan_model = "opus"
 
+# --- Контракты задач ----------------------------------------------------
+# Нужна только задачам с моделью правила; путь к скрипту — абсолютный.
+# dafny_command = ["env", "DAFNY_HOST=<host>", "/abs/path/stands/factory/dafny-remote.sh"]
+
 # --- Приёмка ------------------------------------------------------------
 max_iterations = 3
 confirmations = 2

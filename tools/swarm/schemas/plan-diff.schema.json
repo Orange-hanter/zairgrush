@@ -38,7 +38,56 @@
               "deps": {"type": "array", "items": {"type": "string"}},
               "status": {"type": "string", "enum": ["pending", "blocked"]},
               "executor_model": {"type": "string"},
-              "frozen_signatures": {"type": "boolean"}
+              "frozen_signatures": {"type": "boolean"},
+              "contract": {
+                "type": "object",
+                "properties": {
+                  "signature": {"type": "string"},
+                  "requires": {"type": "array", "items": {"type": "string"}},
+                  "laws": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string", "pattern": "^L[1-9][0-9]*$"},
+                        "text": {"type": "string", "minLength": 1}
+                      },
+                      "required": ["id", "text"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "assumptions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string", "pattern": "^D[1-9][0-9]*$"},
+                        "text": {"type": "string", "minLength": 1}
+                      },
+                      "required": ["id", "text"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "call_sites": {"type": "array", "items": {"type": "string"}},
+                  "model": {"type": "string"},
+                  "scenarios": {"type": "string"},
+                  "test": {"type": "string"},
+                  "breaks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "law": {"type": "string"},
+                        "find": {"type": "string"},
+                        "replace": {"type": "string"}
+                      },
+                      "required": ["law", "find", "replace"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
             },
             "additionalProperties": false
           },

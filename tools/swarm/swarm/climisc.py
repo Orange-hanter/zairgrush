@@ -540,6 +540,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if all(c[0] is not False for c in checks) else 1
 
 
+def cmd_contract(args: argparse.Namespace) -> int:
+    """Проверить контракт задачи до прогона (FAC-023).
+
+    Доказывает законы модели, проверяет, что поломки из `breaks` их нарушают,
+    и пишет сценарии рядом с моделью: .swarm/contracts/<id>/<путь scenarios>.
+    Дерево репозитория не меняется; то же самое петля делает на старте задачи.
+    """
+    contract = cli.load_mod("contract")
+    st = cli.state_mod.SwarmState(args.root)
+    task = next((t for t in st.load_tasks()["tasks"] if t["id"] == args.task), None)
+    if task is None:
+        print(f"задача {args.task!r} не найдена", file=sys.stderr)
+        return 2
+    try:
+        files, count = contract.build(args.root, task, cli.load_config(args.root))
+    except contract.ContractError as e:
+        print(f"контракт не готов: {e}", file=sys.stderr)
+        return 1
+    if not files:
+        print("у задачи нет модели — доказывать нечего")
+        return 0
+    name = task["contract"]["scenarios"]
+    base = contract.store(args.root, args.task)
+    contract.install(base, {name: files[name]})
+    print(f"доказано законов: {len(task['contract']['laws'])}; "
+          f"сценариев: {count} -> {base / name}")
+    return 0
+
+
 def cmd_docmap(args: argparse.Namespace) -> int:
     """Карта «код → документы» (E5, вариант B): проверка и подозреваемые.
 

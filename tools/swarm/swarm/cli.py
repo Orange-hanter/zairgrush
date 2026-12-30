@@ -61,6 +61,9 @@ log = load_mod("obs").get_logger("cli")
 KNOWN_CONFIG_KEYS = frozenset(
     {
         "gate_command",
+        "dafny_command",
+        "dafny_timeout",
+        "dafny_lemma_timeout",
         "protected_paths",
         "git_guard",
         "max_iterations",
@@ -381,6 +384,7 @@ from cliexplain import (  # noqa: E402,F401
 from cliinbox import _paths_mentioned, cmd_answer, cmd_inbox  # noqa: E402,F401
 from climemory import _memory_anchor, cmd_memory  # noqa: E402,F401
 from climisc import (  # noqa: E402
+    cmd_contract,
     cmd_docmap,
     cmd_doctor,
     cmd_plan,
@@ -421,6 +425,7 @@ __all__ = [
     "cmd_answer",
     "cmd_board",
     "cmd_completion",
+    "cmd_contract",
     "cmd_docmap",
     "cmd_doctor",
     "cmd_findings",
@@ -568,6 +573,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="показать план-дифф, не применяя его к очереди",
     )
     p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser(
+        "contract",
+        help="доказать модель контракта и породить из неё сценарии",
+        description=inspect.getdoc(cmd_contract),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("task", help="id задачи из очереди")
+    p.set_defaults(func=cmd_contract)
 
     p = sub.add_parser("replan", help="пересмотр плана по спору исполнителя")
     p.add_argument("task", help="id задачи, вокруг которой спор")
