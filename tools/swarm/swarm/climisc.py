@@ -546,7 +546,8 @@ def cmd_contract(args: argparse.Namespace) -> int:
     Доказывает законы модели, проверяет, что поломки из `breaks` их нарушают,
     и пишет сценарии рядом с моделью: .swarm/contracts/<id>/<путь scenarios>.
     Дерево репозитория не меняется. Отпечаток проверенного остаётся в очереди:
-    изменённый после этого контракт петля не запустит.
+    изменённый после этого контракт петля не запустит. Во время прогона команда
+    не работает: иначе контракт утвердил бы сам исполнитель.
     """
     contract = cli.load_mod("contract")
     st = cli.state_mod.SwarmState(args.root)
@@ -554,7 +555,6 @@ def cmd_contract(args: argparse.Namespace) -> int:
     if task is None:
         print(f"задача {args.task!r} не найдена", file=sys.stderr)
         return 2
-    sha = contract.fingerprint(args.root, task) if task.get("contract") else ""
     try:
         files, count = contract.build(args.root, task, cli.load_config(args.root))
     except contract.ContractError as e:
@@ -563,7 +563,13 @@ def cmd_contract(args: argparse.Namespace) -> int:
     if not files:
         print("у задачи нет модели — доказывать нечего")
         return 0
-    name = task["contract"]["scenarios"]
+    if st.is_running():
+        print("идёт прогон: контракт утверждается между прогонами",
+              file=sys.stderr)
+        return 1
+    spec = task["contract"]
+    name = spec["scenarios"]
+    sha = contract.fingerprint(spec, files[spec["model"]], files[spec["test"]])
     base = contract.store(args.root, args.task)
     contract.install(base, {name: files[name]})
     with st.mutate():
@@ -572,7 +578,7 @@ def cmd_contract(args: argparse.Namespace) -> int:
             if t["id"] == args.task:
                 t["contract_sha"] = sha
         st.save_tasks(data)
-    print(f"доказано законов: {len(task['contract']['laws'])}; "
+    print(f"доказано законов: {len(spec['laws'])}; "
           f"сценариев: {count} -> {base / name}")
     return 0
 

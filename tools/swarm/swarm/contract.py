@@ -39,12 +39,12 @@ FIELDS = frozenset({*_STRINGS, *_LISTS, *_ITEMS, "breaks"})
 
 _LINE = re.compile(r":\d+(?:-\d+)?$")
 # Обходы доказательства: с ними Dafny отвечает «доказано», ничего не доказав.
-# `include` тянет в модель файл, которого никто не видел. Ищутся и в
-# комментариях: разбор комментариев и строк сам стал бы лазейкой.
+# `include` тянет в модель файл, которого никто не видел. Ищутся и в тексте
+# как есть, и без комментариев: ошибка в `_code` не станет лазейкой.
 _CHEATS = re.compile(
     r"\bassume\b|\binclude\b"
     r"|\{:\s*(?:axiom|extern|only|verify\s+false)\b"
-    r"|@(?:axiom|extern|verifyonly|verify\s*\(\s*false)\b", re.IGNORECASE)
+    r"|@\s*(?:axiom|extern|verifyonly|verify\s*\(\s*false)\b", re.IGNORECASE)
 _DECL = re.compile(r"^\s*(?:(?:ghost|static|opaque|twostate|least|greatest"
                    r"|abstract)\s+)*"
                    r"(lemma|method|function|predicate|constructor|const|type"
@@ -195,23 +195,44 @@ def file_errors(task: dict[str, Any], root: str | pathlib.Path) -> list[str]:
     return errs
 
 
-def fingerprint(root: str | pathlib.Path, task: dict[str, Any]) -> str:
+def fingerprint(contract: dict[str, Any], model: bytes, test: bytes) -> str:
     """Отпечаток того, что проверил оператор: контракт, модель и тест.
 
     `.swarm/contracts` лежит вне git, и правку исполнителем файлов БУДУЩЕЙ
     задачи не увидел бы ни страж границ, ни ревьюер. Отпечаток пишет в очередь
     `swarm contract`, а очередь сверяется с журналом.
     """
-    contract, base = task["contract"], store(root, task["id"])
     sha = hashlib.sha256(
         json.dumps(contract, ensure_ascii=False, sort_keys=True).encode())
-    for key in ("model", "test"):
-        try:
-            data = (base / contract[key]).read_bytes()
-        except OSError:
-            data = b""
+    for data in (model, test):
         sha.update(hashlib.sha256(data).digest())
     return sha.hexdigest()
+
+
+# Литерал, строчный комментарий или начало блочного. Апостроф бывает и частью
+# имени (`x'`), поэтому символ не начинается сразу после буквы.
+_NOT_CODE = re.compile(
+    r"""@"(?:[^"]|"")*"|"(?:\\.|[^"\\\n])*"|(?<![\w'?])'(?:\\[^\n]+?|[^\\'\n])'"""
+    r"|//[^\n]*|/\*")
+
+
+def _code(text: str) -> str:
+    """Модель без комментариев и литералов; номера строк и столбцы прежние."""
+    out, at = [], 0
+    while m := _NOT_CODE.search(text, at):
+        end = m.end()
+        if m[0] == "/*":
+            depth = 1                  # блочные комментарии Dafny вложенные
+            for mark in re.compile(r"/\*|\*/").finditer(text, end):
+                depth += 1 if mark[0] == "/*" else -1
+                if not depth:
+                    end = mark.end()
+                    break
+            else:
+                end = len(text)
+        out += [text[at:m.start()], re.sub(r"[^\n]", " ", text[m.start():end])]
+        at = end
+    return "".join([*out, text[at:]])
 
 
 def _dafny(config: dict[str, Any], mode: list[str],
@@ -251,7 +272,7 @@ def _dafny(config: dict[str, Any], mode: list[str],
 
 def _lemmas(text: str, output: str, *, timeouts: bool) -> list[str]:
     """Объявления модели, в которых Dafny сообщила ошибку."""
-    lines = text.splitlines()
+    lines = _code(text).split("\n")
     found = []
     for m in _ERROR.finditer(output):
         if not timeouts and "timed out" in m[2]:
@@ -278,7 +299,7 @@ def _verify(config: dict[str, Any], text: str, *,
 
 
 def _no_cheats(text: str) -> None:
-    if cheat := _CHEATS.search(text):
+    if cheat := _CHEATS.search(text) or _CHEATS.search(_code(text)):
         raise ContractError(f"в модели обход доказательства: {cheat[0]} "
                             "(слово не годится и в комментарии)")
 
@@ -338,10 +359,13 @@ def _check_break(config: dict[str, Any], text: str, item: dict[str, str],
 
 
 def build(root: str | pathlib.Path, task: dict[str, Any],
-          config: dict[str, Any]) -> tuple[dict[str, bytes], int]:
+          config: dict[str, Any], *, approved: bool = False,
+          ) -> tuple[dict[str, bytes], int]:
     """Доказать модель и породить сценарии -> ({путь: содержимое}, число).
 
     Без модели — пусто. Негодный контракт — ContractError с именем леммы.
+    `approved` — принимать только то, что проверил оператор: сверяются те же
+    прочитанные байты, что доказываются и ставятся в дерево.
     """
     if errs := errors(task) or file_errors(task, root):
         raise ContractError("; ".join(errs))
@@ -349,10 +373,14 @@ def build(root: str | pathlib.Path, task: dict[str, Any],
     if not contract.get("model"):
         return {}, 0
     base = store(root, task["id"])
-    model = (base / contract["model"]).read_bytes()
+    model, test = ((base / contract[key]).read_bytes() for key in ("model", "test"))
+    if approved and task.get("contract_sha") != fingerprint(contract, model, test):
+        raise ContractError(
+            "контракт, модель или тест не те, что проверил оператор: "
+            f"посмотрите файлы и выполните swarm contract {task['id']}")
     text = model.decode("utf-8")
     _no_cheats(text)
-    names = [m[2] for line in text.splitlines()
+    names = [m[2] for line in _code(text).split("\n")
              if (m := _DECL.match(line)) and m[1] == "lemma"]
     if missing := [x["id"] for x in contract["laws"]
                    if not any(_belongs(n, x["id"]) for n in names)]:
@@ -371,7 +399,7 @@ def build(root: str | pathlib.Path, task: dict[str, Any],
     blob = "[\n" + ",\n".join(rows) + "\n]\n"
     return {contract["model"]: model,
             contract["scenarios"]: blob.encode("utf-8"),
-            contract["test"]: (base / contract["test"]).read_bytes()}, len(rows)
+            contract["test"]: test}, len(rows)
 
 
 def probe(task: dict[str, Any], files: dict[str, bytes]) -> dict[str, bytes]:

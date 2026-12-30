@@ -347,12 +347,8 @@ class Loop:
         if not task.get("contract"):
             return {}
         with self.state.phase("contract", task["id"]):
-            if task["contract"].get("model") and task.get(
-                    "contract_sha") != contract.fingerprint(self.state.root, task):
-                raise contract.ContractError(
-                    "контракт, модель или тест не те, что проверил оператор: "
-                    f"посмотрите файлы и выполните swarm contract {task['id']}")
-            files, count = contract.build(self.state.root, task, self.config)
+            files, count = contract.build(
+                self.state.root, task, self.config, approved=True)
         if not files:
             return {}
         if mine := sorted(self.pre_existing & set(files)):
