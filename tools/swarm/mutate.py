@@ -75,6 +75,8 @@ MUTATIONS = [
     ("контракт: обход спрятан комментарием внутри атрибута", "swarm/contract.py",
      "_CHEATS.search(text) or _CHEATS.search(_code(text))",
      "_CHEATS.search(text)", "test_contract"),
+    ("контракт: код за одиночным \\r сходит за комментарий", "swarm/contract.py",
+     """if re.search(r"\\r(?!\\n)", text):""", "if False:", "test_contract"),
     ("контракт: лемма в комментарии сходит за доказанную", "swarm/contract.py",
      "names = [m[2] for line in _code(text)", "names = [m[2] for line in text",
      "test_contract"),

@@ -299,6 +299,10 @@ def _verify(config: dict[str, Any], text: str, *,
 
 
 def _no_cheats(text: str) -> None:
+    # Одиночный \r кончает строку для Dafny, но не для разбора здесь: за ним
+    # спрятался бы код, который петля считает комментарием.
+    if re.search(r"\r(?!\n)", text):
+        raise ContractError("в модели одиночный возврат каретки (\\r)")
     if cheat := _CHEATS.search(text) or _CHEATS.search(_code(text)):
         raise ContractError(f"в модели обход доказательства: {cheat[0]} "
                             "(слово не годится и в комментарии)")

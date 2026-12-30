@@ -325,6 +325,11 @@ class TestBuild(ContractCase):
             self.assertIn("нет леммы для L1", self.failure(
                 text + MODEL.replace(name, "lemma Other")), text)
 
+    def test_lone_carriage_return_is_refused(self):
+        with self.assertRaises(contract.ContractError):
+            contract._no_cheats("// x\rlemma {:/**/axiom} X()\n")
+        contract._no_cheats("// x\r\nlemma X() {}\r\n")
+
     def test_code_keeps_positions(self):
         text = "a /* x\n/* y */ */ b // c\nx' := '\"'; y := \"/*\"; z'\n"
         self.assertEqual(contract._code(text), "\n".join([
