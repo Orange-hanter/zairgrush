@@ -216,6 +216,11 @@ class ContractCase(ReviewCase):
         self.dafny.write_text(FAKE_DAFNY)
         self.put(MODEL)
 
+    def sha(self, t):
+        base = contract.store(self.root, t["id"])
+        return contract.fingerprint(t["contract"], *(
+            (base / t["contract"][k]).read_bytes() for k in ("model", "test")))
+
     def put(self, model, binding=BINDING):
         base = contract.store(self.root, "t1")
         contract.install(base, {CONTRACT["model"]: model.encode(),
@@ -232,7 +237,7 @@ class ContractCase(ReviewCase):
         """works — что исполнитель делает в каждом раунде."""
         t = t or task()
         if t.get("contract") and approved:
-            t["contract_sha"] = contract.fingerprint(self.root, t)
+            t["contract_sha"] = self.sha(t)
         self.state.save_tasks({"goal": "цель", "tasks": [t]})
         agents = self.agents(*reviews, **{**self.config, **config})
         self.feedback, queue = [], list(works)
@@ -294,11 +299,42 @@ class TestBuild(ContractCase):
         self.assertEqual(len(json.loads(stored.read_text())), 6)
         self.assertFalse((self.root / CONTRACT["scenarios"]).exists())
         self.assertEqual(self.state.load_tasks()["tasks"][0]["contract_sha"],
-                         contract.fingerprint(self.root, task()))
+                         self.sha(task()))
         self.put(MODEL.replace(">= 100 then", ">= 90 then"))
         code, text = run()
         self.assertEqual(code, 1)
         self.assertIn("L1_NothingBelow", text)
+
+    def test_command_during_a_run_approves_nothing(self):
+        """Прогон держит замок: командой мог воспользоваться исполнитель."""
+        self.state.save_tasks({"goal": "цель", "tasks": [task()]})
+        (self.root / "swarm.toml").write_text(
+            f"dafny_command = [{json.dumps(sys.executable)}, "
+            f"{json.dumps(str(self.dafny))}]\n")
+        err = io.StringIO()
+        with self.state, contextlib.redirect_stderr(err):
+            code = cli.main(["--root", str(self.root), "contract", "t1"])
+        self.assertEqual(code, 1)
+        self.assertIn("идёт прогон", err.getvalue())
+        self.assertNotIn("contract_sha", self.state.load_tasks()["tasks"][0])
+
+    def test_lemma_in_a_comment_is_not_a_lemma(self):
+        name = "lemma L1_NothingBelow"
+        for text in (f"/* /* */\n{name}() {{}}\n*/\n",
+                     f'const s := @"\n{name}() {{}}\n"\n'):
+            self.assertIn("нет леммы для L1", self.failure(
+                text + MODEL.replace(name, "lemma Other")), text)
+
+    def test_lone_carriage_return_is_refused(self):
+        with self.assertRaises(contract.ContractError):
+            contract._no_cheats("// x\rlemma {:/**/axiom} X()\n")
+        contract._no_cheats("// x\r\nlemma X() {}\r\n")
+
+    def test_code_keeps_positions(self):
+        text = "a /* x\n/* y */ */ b // c\nx' := '\"'; y := \"/*\"; z'\n"
+        self.assertEqual(contract._code(text), "\n".join([
+            "a " + " " * 4, " " * 10 + " b " + " " * 4,
+            "x' := " + " " * 3 + "; y := " + " " * 4 + "; z'", ""]))
 
     def test_unproved_lemma_is_named(self):
         text = self.failure(MODEL.replace(">= 100 then", ">= 90 then"))
@@ -337,7 +373,8 @@ class TestBuild(ContractCase):
         for cheat in ("lemma X() { assume false; }", "lemma {:axiom} X()",
                       "lemma {:verify false} X() {}", "@Axiom lemma X()",
                       "@Verify(false) lemma X() {}", 'include "x.dfy"',
-                      'const s := "//"; lemma X() { assume false; }'):
+                      'const s := "//"; lemma X() { assume false; }',
+                      "lemma {:/* */axiom} X()", "@/**/Axiom lemma X()"):
             with self.subTest(cheat):
                 self.assertIn("обход доказательства", self.failure(MODEL + cheat))
 
@@ -402,7 +439,7 @@ class TestLoop(ContractCase):
 
     def test_contract_changed_after_approval_stops_the_task(self):
         """Файлы будущей задачи мог переписать исполнитель предыдущей."""
-        first = contract.fingerprint(self.root, task())
+        first = self.sha(task())
         for change in (lambda: self.put(MODEL + "\n"),
                        lambda: self.put(MODEL, BINDING + "\n")):
             change()
@@ -411,8 +448,7 @@ class TestLoop(ContractCase):
             self.assertIn("swarm contract t1",
                           self.journal("contract_unproved")[-1]["reason"])
         self.assertEqual(self.feedback, [])
-        self.assertNotEqual(first, contract.fingerprint(
-            self.root, task(requires=["total > 0"])))
+        self.assertNotEqual(first, self.sha(task(requires=["total > 0"])))
 
     def test_dafny_does_not_see_secrets(self):
         self.dafny.write_text(FAKE_DAFNY + "\nimport os\n"
