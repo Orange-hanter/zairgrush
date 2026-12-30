@@ -28,7 +28,7 @@ from test_review_openrouter import (  # noqa: E402
 )
 
 MODEL = """\
-// Слово assume в комментарии — не обход доказательства.
+// Скидка от порога.
 function Discount(total: nat): nat {
   if total >= 100 then total / 10 else 0
 }
@@ -138,6 +138,10 @@ class TestShape(unittest.TestCase):
                     *CONTRACT["breaks"],
                     {"law": "L9", "find": "a", "replace": "b"}]}),
                 ("внутри репозитория", {"model": "../m.dfy"}),
+                ("внутри репозитория", {"model": "a/.GIT/hooks/x"}),
+                ("внутри репозитория", {"test": "swarm.toml"}),
+                ("внутри репозитория", {"model": "./proofs/discount.dfy"}),
+                ("внутри репозитория", {"test": ".Swarm/x"}),
                 ("один и тот же файл", {"scenarios": CONTRACT["model"]}),
                 ("неизвестное поле", {"lemmas": []})):
             with self.subTest(expected):
@@ -223,9 +227,12 @@ class ContractCase(ReviewCase):
                 "dafny_timeout": 5, "confirmations": 1,
                 "gate_command": [sys.executable, "-B", "-m", "unittest", "-q"]}
 
-    def run_task(self, *works, reviews=(), t=None, **config):
+    def run_task(self, *works, reviews=(), t=None, approved=True,
+                 dead=False, **config):
         """works — что исполнитель делает в каждом раунде."""
         t = t or task()
+        if t.get("contract") and approved:
+            t["contract_sha"] = contract.fingerprint(self.root, t)
         self.state.save_tasks({"goal": "цель", "tasks": [t]})
         agents = self.agents(*reviews, **{**self.config, **config})
         self.feedback, queue = [], list(works)
@@ -233,6 +240,10 @@ class ContractCase(ReviewCase):
         def implement(_task, feedback, _iteration):
             self.feedback.append(feedback)
             queue.pop(0)()
+            if dead:
+                agents.last_implement_failure = {
+                    "reason": "crash", "wall_s": 1, "events": 0}
+                return None
             return {"status": "done", "summary": "готово"}
 
         agents.implement = implement
@@ -282,6 +293,8 @@ class TestBuild(ContractCase):
         stored = contract.store(self.root, "t1") / CONTRACT["scenarios"]
         self.assertEqual(len(json.loads(stored.read_text())), 6)
         self.assertFalse((self.root / CONTRACT["scenarios"]).exists())
+        self.assertEqual(self.state.load_tasks()["tasks"][0]["contract_sha"],
+                         contract.fingerprint(self.root, task()))
         self.put(MODEL.replace(">= 100 then", ">= 90 then"))
         code, text = run()
         self.assertEqual(code, 1)
@@ -296,21 +309,22 @@ class TestBuild(ContractCase):
                       self.failure(MODEL + "// HANG", dafny_timeout=1))
 
     def test_break_that_still_proves(self):
-        self.assertIn("L1: испорченная модель всё равно доказана",
+        self.assertIn("L1: леммы закона поломку не заметили",
                       self.failure(MODEL + "// BLIND"))
 
     def test_break_that_only_ran_out_of_time(self):
-        self.assertIn("всё равно доказана", self.failure(MODEL + "// SLOW"))
+        self.assertIn("поломку не заметили", self.failure(MODEL + "// SLOW"))
 
     def test_break_of_another_law(self):
         breaks = [dict(CONTRACT["breaks"][0], law="L2"), CONTRACT["breaks"][0]]
-        self.assertIn("L2: испорченная модель всё равно доказана",
+        self.assertIn("L2: леммы закона поломку не заметили, ошибка только в L1_",
                       self.failure(t=task(breaks=breaks)))
 
     def test_break_that_does_not_parse(self):
         breaks = [dict(b, replace=b["replace"] + " SYNTAX")
                   for b in CONTRACT["breaks"]]
-        self.assertIn("не разобрана", self.failure(t=task(breaks=breaks)))
+        self.assertIn("не проверила модель (код 2)",
+                      self.failure(t=task(breaks=breaks)))
 
     def test_break_unseen_by_scenarios(self):
         self.assertIn("сценарии не замечают", self.failure(MODEL + "// NARROW"))
@@ -321,9 +335,26 @@ class TestBuild(ContractCase):
 
     def test_cheats(self):
         for cheat in ("lemma X() { assume false; }", "lemma {:axiom} X()",
-                      "lemma {:verify false} X() {}"):
+                      "lemma {:verify false} X() {}", "@Axiom lemma X()",
+                      "@Verify(false) lemma X() {}", 'include "x.dfy"',
+                      'const s := "//"; lemma X() { assume false; }'):
             with self.subTest(cheat):
                 self.assertIn("обход доказательства", self.failure(MODEL + cheat))
+
+    def test_dafny_that_did_not_work_is_not_a_refutation(self):
+        self.assertIn("не проверила модель (код 2)", self.failure(MODEL + "// SYNTAX"))
+        self.dafny.write_text("import sys\nsys.exit(124)\n")
+        self.assertIn("остановлена по времени", self.failure())
+        self.dafny.write_text(
+            "import os, sys\nprint('limit', os.environ['DAFNY_TIMEOUT'])\n"
+            "sys.exit(255)\n")
+        self.assertIn("(код 255): limit 7", self.failure(dafny_timeout=7))
+
+    def test_error_after_the_lemma_is_not_its_own(self):
+        text = "lemma L1_x()\n{}\n\nconst Limit: nat := 5\ntype T = nat\n"
+        for line, name in ((2, "L1_x"), (4, "Limit"), (5, "T")):
+            self.assertEqual(contract._lemmas(
+                text, f"model.dfy({line},3): Error: x", timeouts=True), [name])
 
     def test_every_law_has_a_lemma(self):
         self.assertIn("нет леммы для L2",
@@ -369,13 +400,53 @@ class TestLoop(ContractCase):
         saved = self.state.load_tasks()["tasks"][0]
         self.assertEqual(saved["reason"], "contract_unproved")
 
+    def test_contract_changed_after_approval_stops_the_task(self):
+        """Файлы будущей задачи мог переписать исполнитель предыдущей."""
+        first = contract.fingerprint(self.root, task())
+        for change in (lambda: self.put(MODEL + "\n"),
+                       lambda: self.put(MODEL, BINDING + "\n")):
+            change()
+            self.assertEqual(self.run_task(
+                t={**task(), "contract_sha": first}, approved=False), "blocked")
+            self.assertIn("swarm contract t1",
+                          self.journal("contract_unproved")[-1]["reason"])
+        self.assertEqual(self.feedback, [])
+        self.assertNotEqual(first, contract.fingerprint(
+            self.root, task(requires=["total > 0"])))
+
+    def test_dafny_does_not_see_secrets(self):
+        self.dafny.write_text(FAKE_DAFNY + "\nimport os\n"
+                              "assert 'OPENROUTER_API_KEY' not in os.environ\n")
+        contract.build(self.root, task(), {**self.config, "gate_env": "scrubbed"})
+        with self.assertRaises(contract.ContractError):
+            contract.build(self.root, task(), self.config)
+
     def test_test_outside_the_gate_stops_the_task(self):
         """Гейт не видит файл теста: зелёный ничего бы не значил."""
         self.put(MODEL, "import unittest\n")
         self.assertEqual(self.run_task(), "blocked")
         self.assertEqual(self.feedback, [])
-        self.assertIn("гейт не исполняет",
+        self.assertIn("тест не исполняется",
                       self.journal("contract_unproved")[0]["reason"])
+        self.assertEqual(self.git("status", "--porcelain").strip(), "")
+
+    def test_red_gate_alone_does_not_connect_the_test(self):
+        """Гейт краснеет от чужой причины, а тест контракта не исполняется."""
+        (self.root / "test_shop.py").write_text(
+            "import json, pathlib, unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_json(self):\n"
+            "        p = pathlib.Path('discount.json')\n"
+            "        rows = json.loads(p.read_text()) if p.exists() else []\n"
+            "        if rows:\n"
+            "            self.fail('FAIL lint')\n")
+        self.git("commit", "-qam", "lint")
+        self.put(MODEL, "import unittest\n")
+        self.assertEqual(self.run_task(), "blocked")
+        self.assertEqual(self.feedback, [])
+
+    def test_dead_executor_leaves_a_clean_tree(self):
+        with self.assertRaises(lp.ExecutorUnavailableError):
+            self.run_task(*[lambda: None] * 2, dead=True)
         self.assertEqual(self.git("status", "--porcelain").strip(), "")
 
     def test_executor_cannot_touch_the_contract(self):

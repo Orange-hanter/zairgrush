@@ -11,6 +11,7 @@
 """
 import concurrent.futures
 import contextlib
+import hashlib
 import json
 import os
 import pathlib
@@ -25,7 +26,10 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-import pathsafe  # noqa: E402 — каталог добавлен строкой выше
+import engines  # noqa: E402 — каталог добавлен строкой выше
+import helpers  # noqa: E402
+import pathsafe  # noqa: E402
+import state as state_mod  # noqa: E402
 
 _STRINGS = ("signature", "model", "scenarios", "test")
 _LISTS = ("requires", "call_sites")
@@ -35,13 +39,23 @@ FIELDS = frozenset({*_STRINGS, *_LISTS, *_ITEMS, "breaks"})
 
 _LINE = re.compile(r":\d+(?:-\d+)?$")
 # Обходы доказательства: с ними Dafny отвечает «доказано», ничего не доказав.
-_CHEATS = re.compile(r"\bassume\b|\{:\s*(?:axiom|extern|verify\s+false)\b")
-_DECL = re.compile(r"^\s*(?:(?:ghost|static|opaque|twostate|least|greatest)\s+)*"
-                   r"(?:lemma|method|function|predicate)\s+"
-                   r"(?:\{[^}]*\}\s*)*([\w']+)")
+# `include` тянет в модель файл, которого никто не видел. Ищутся и в
+# комментариях: разбор комментариев и строк сам стал бы лазейкой.
+_CHEATS = re.compile(
+    r"\bassume\b|\binclude\b"
+    r"|\{:\s*(?:axiom|extern|only|verify\s+false)\b"
+    r"|@(?:axiom|extern|verifyonly|verify\s*\(\s*false)\b", re.IGNORECASE)
+_DECL = re.compile(r"^\s*(?:(?:ghost|static|opaque|twostate|least|greatest"
+                   r"|abstract)\s+)*"
+                   r"(lemma|method|function|predicate|constructor|const|type"
+                   r"|newtype|datatype|codatatype|iterator|class|trait|module)\b"
+                   r"\s*(?:\{[^}]*\}\s*)*([\w']*)")
 _ERROR = re.compile(r"^model\.dfy\((\d+),\d+\): Error: (.*)", re.MULTILINE)
 # Код возврата Dafny «не доказано»; 2 — модель не разобрана или обойдена.
 NOT_PROVED = 4
+# Ожидаемый ответ, которого не даст никакой код: по нему видно, что гейт
+# исполнил тест контракта и показал расхождение.
+PROBE = "contract-probe"
 CONCURRENT = 3
 
 
@@ -91,9 +105,13 @@ def _model_errors(contract: dict[str, Any], laws: set[str]) -> list[str]:
     if len(set(paths)) < len(paths):
         errs.append("model, scenarios и test — один и тот же файл")
     for p in paths:
-        parts = pathlib.PurePosixPath(p).parts
-        if (p.startswith("/") or ".." in parts or any(c in p for c in "*?[")
-                or parts[0] in (".git", ".swarm")):
+        # Регистр: на macOS `.GIT/hooks` — тот же каталог, что `.git/hooks`.
+        parts = pathlib.PurePosixPath(p.casefold()).parts
+        # `./a` и `a//b` разошлись бы с именами, которые называет git.
+        if (p != str(pathlib.PurePosixPath(p)) or p.startswith("/")
+                or not {"..", ".git"}.isdisjoint(parts)
+                or any(c in p for c in "*?[")
+                or state_mod.owned_by_loop("/".join(parts))):
             errs.append(f"{p}: нужен путь к файлу внутри репозитория")
     breaks = contract.get("breaks", [])
     if not (isinstance(breaks, list) and all(
@@ -177,6 +195,25 @@ def file_errors(task: dict[str, Any], root: str | pathlib.Path) -> list[str]:
     return errs
 
 
+def fingerprint(root: str | pathlib.Path, task: dict[str, Any]) -> str:
+    """Отпечаток того, что проверил оператор: контракт, модель и тест.
+
+    `.swarm/contracts` лежит вне git, и правку исполнителем файлов БУДУЩЕЙ
+    задачи не увидел бы ни страж границ, ни ревьюер. Отпечаток пишет в очередь
+    `swarm contract`, а очередь сверяется с журналом.
+    """
+    contract, base = task["contract"], store(root, task["id"])
+    sha = hashlib.sha256(
+        json.dumps(contract, ensure_ascii=False, sort_keys=True).encode())
+    for key in ("model", "test"):
+        try:
+            data = (base / contract[key]).read_bytes()
+        except OSError:
+            data = b""
+        sha.update(hashlib.sha256(data).digest())
+    return sha.hexdigest()
+
+
 def _dafny(config: dict[str, Any], mode: list[str],
            text: str) -> tuple[int, str, str]:
     """Один вызов на копии модели -> (код, stdout, stderr)."""
@@ -184,6 +221,8 @@ def _dafny(config: dict[str, Any], mode: list[str],
     if not (_strings(command) and command):
         raise ContractError("dafny_command — нужен непустой список строк")
     limit = int(config.get("dafny_timeout", 300))
+    # Обёртка, уводящая вызов на другую машину, держит предел и там.
+    env = {**(engines.gate_env(config) or os.environ), "DAFNY_TIMEOUT": str(limit)}
     with tempfile.TemporaryDirectory(prefix="swarm-dafny-") as tmp:
         (pathlib.Path(tmp) / "model.dfy").write_text(text, encoding="utf-8")
         try:
@@ -191,7 +230,7 @@ def _dafny(config: dict[str, Any], mode: list[str],
                 [*command, *mode, "model.dfy"], cwd=tmp, text=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, errors="replace",
-                start_new_session=True)
+                start_new_session=True, env=env)
         except OSError as e:
             msg = f"Dafny не запустилась: {e}"
             raise ContractError(msg) from e
@@ -204,7 +243,10 @@ def _dafny(config: dict[str, Any], mode: list[str],
                     os.killpg(proc.pid, signal.SIGKILL)
                 msg = f"Dafny не уложилась в {limit} с ({mode[0]})"
                 raise ContractError(msg) from e
-    return proc.returncode, out, err
+    if proc.returncode in (124, 137, 143):
+        raise ContractError(f"Dafny остановлена по времени ({mode[0]})")
+    # Вывод уходит в журнал и на доску.
+    return proc.returncode, helpers.scrub(out), helpers.scrub(err)
 
 
 def _lemmas(text: str, output: str, *, timeouts: bool) -> list[str]:
@@ -214,22 +256,31 @@ def _lemmas(text: str, output: str, *, timeouts: bool) -> list[str]:
     for m in _ERROR.finditer(output):
         if not timeouts and "timed out" in m[2]:
             continue
-        name = next((d[1] for line in reversed(lines[:int(m[1])])
+        name = next((d[2] or d[1] for line in reversed(lines[:int(m[1])])
                      if (d := _DECL.match(line))), "вне объявлений")
         found.append(name)
     return list(dict.fromkeys(found))
 
 
 def _verify(config: dict[str, Any], text: str, *,
-            timeouts: bool = True) -> tuple[int, list[str], str]:
-    """-> (код Dafny, объявления с ошибками, первая ошибка)."""
+            timeouts: bool = True) -> tuple[bool, list[str], str]:
+    """-> (доказано, объявления с ошибками, первая ошибка)."""
     limit = str(int(config.get("dafny_lemma_timeout", 30)))
     code, out, err = _dafny(
         config, ["verify", "--verification-time-limit", limit], text)
     output = out + err
     first = _ERROR.search(output)
     note = first[2] if first else " ".join(output.split())[-300:]
-    return code, _lemmas(text, output, timeouts=timeouts), note
+    if code not in (0, NOT_PROVED):
+        # Ошибка разбора, нет Dafny, нет связи: о законах это не говорит ничего.
+        raise ContractError(f"Dafny не проверила модель (код {code}): {note}")
+    return code == 0, _lemmas(text, output, timeouts=timeouts), note
+
+
+def _no_cheats(text: str) -> None:
+    if cheat := _CHEATS.search(text):
+        raise ContractError(f"в модели обход доказательства: {cheat[0]} "
+                            "(слово не годится и в комментарии)")
 
 
 def _enumerate(config: dict[str, Any], text: str) -> list[str]:
@@ -268,13 +319,19 @@ def _check_break(config: dict[str, Any], text: str, item: dict[str, str],
         raise ContractError(f"{law}: поломка должна встречаться в модели ровно "
                             f"один раз: {item['find'][:120]!r}")
     broken = text.replace(item["find"], item["replace"])
+    _no_cheats(broken)
     # Нехватка времени — не опровержение: такая лемма поломку не заметила.
-    code, lemmas, note = _verify(config, broken, timeouts=False)
-    if code not in (0, NOT_PROVED):
-        raise ContractError(f"{law}: испорченная модель не разобрана: {note}")
+    try:
+        _, lemmas, _ = _verify(config, broken, timeouts=False)
+    except ContractError as e:
+        msg = f"{law}: с поломкой {item['replace'][:120]!r}: {e}"
+        raise ContractError(msg) from e
     if not any(_belongs(x, law) for x in lemmas):
-        raise ContractError(f"{law}: испорченная модель всё равно доказана — "
-                            "закон не проверяет то, что ломает поломка")
+        raise ContractError(
+            f"{law}: леммы закона поломку не заметили"
+            + (f", ошибка только в {', '.join(lemmas)} (вспомогательную лемму "
+               f"закона назовите {law}_…)" if lemmas else
+               " — закон не проверяет то, что ломает поломка"))
     if _enumerate(config, broken) == good:
         raise ContractError(f"{law}: сценарии не замечают поломку закона — "
                             "в обходе нет нужного случая")
@@ -294,12 +351,9 @@ def build(root: str | pathlib.Path, task: dict[str, Any],
     base = store(root, task["id"])
     model = (base / contract["model"]).read_bytes()
     text = model.decode("utf-8")
-    # Комментарии не код: слово «assume» в пояснении — не обход.
-    code_only = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.DOTALL)
-    if cheat := _CHEATS.search(code_only):
-        raise ContractError(f"в модели обход доказательства: {cheat[0]}")
-    names = [m[1] for line in code_only.splitlines()
-             if "lemma" in line and (m := _DECL.match(line))]
+    _no_cheats(text)
+    names = [m[2] for line in text.splitlines()
+             if (m := _DECL.match(line)) and m[1] == "lemma"]
     if missing := [x["id"] for x in contract["laws"]
                    if not any(_belongs(n, x["id"]) for n in names)]:
         raise ContractError(f"в модели нет леммы для {', '.join(missing)} "
@@ -307,8 +361,8 @@ def build(root: str | pathlib.Path, task: dict[str, Any],
     with concurrent.futures.ThreadPoolExecutor(CONCURRENT) as pool:
         proof = pool.submit(_verify, config, text)
         listing = pool.submit(_enumerate, config, text)
-        code, lemmas, note = proof.result()
-        if code:
+        proved, lemmas, note = proof.result()
+        if not proved:
             raise ContractError(
                 f"не доказано: {', '.join(lemmas) or 'модель'} — {note}")
         rows = listing.result()
@@ -318,6 +372,13 @@ def build(root: str | pathlib.Path, task: dict[str, Any],
     return {contract["model"]: model,
             contract["scenarios"]: blob.encode("utf-8"),
             contract["test"]: (base / contract["test"]).read_bytes()}, len(rows)
+
+
+def probe(task: dict[str, Any], files: dict[str, bytes]) -> dict[str, bytes]:
+    """Те же файлы, но каждый ожидаемый ответ заведомо неверен."""
+    name = task["contract"]["scenarios"]
+    rows = [{"in": row["in"], "want": PROBE} for row in json.loads(files[name])]
+    return {**files, name: json.dumps(rows, ensure_ascii=False).encode()}
 
 
 def install(root: str | pathlib.Path, files: dict[str, bytes]) -> None:

@@ -347,6 +347,11 @@ class Loop:
         if not task.get("contract"):
             return {}
         with self.state.phase("contract", task["id"]):
+            if task["contract"].get("model") and task.get(
+                    "contract_sha") != contract.fingerprint(self.state.root, task):
+                raise contract.ContractError(
+                    "контракт, модель или тест не те, что проверил оператор: "
+                    f"посмотрите файлы и выполните swarm contract {task['id']}")
             files, count = contract.build(self.state.root, task, self.config)
         if not files:
             return {}
@@ -363,18 +368,19 @@ class Loop:
     def _contract_connected(
         self, task: dict[str, Any], files: dict[str, bytes]
     ) -> bool:
-        """Исполняет ли гейт тест контракта: с битыми сценариями он обязан упасть.
+        """Исполняет ли гейт тест контракта и показывает ли расхождения.
 
         Файл вне маски раннера не выполняется, и гейт был бы зелёным при любом
-        коде. Свой id — чтобы красный прогон не считался раундом задачи.
+        коде. Красного мало: упасть мог линт или нестабильный лейн, — в выдержке
+        обязан быть подставленный ответ. Свой id — чтобы этот прогон не считался
+        раундом задачи.
         """
-        broken = {**files, task["contract"]["scenarios"]: b"broken on purpose\n"}
-        contract.install(self.state.root, broken)
+        contract.install(self.state.root, contract.probe(task, files))
         try:
-            ok, _ = self.gate({**task, "id": f"{task['id']}-contract"})
+            ok, tail = self.gate({**task, "id": f"{task['id']}-contract"})
         finally:
             gitops.revert(self, list(files))
-        return not ok
+        return not ok and contract.PROBE in tail
 
     def _author_tests(self, task: dict[str, Any]) -> dict[str, str]:
         """Плечо B E11: независимый тестировщик пишет тесты задачи.
@@ -448,7 +454,9 @@ class Loop:
         self.gate_green = None
         # Дуэль на ступени не играется: конфиг плеча перебил бы её модель.
         # При продолжении из стэша тоже: плечи расходятся от чистого дерева.
-        solo = self._ladder_base or task.get("resume_stash")
+        # С контрактом тоже: в дереве теневого плеча его файлов нет.
+        solo = (self._ladder_base or task.get("resume_stash")
+                or self._contract_files)
         plan = None if solo else duel.plan(self.config, task["id"])
         if plan is None:
             return _rc_implement_with_quota_wait(self, task, feedback, iteration)
@@ -832,8 +840,10 @@ class Loop:
             return "blocked"
         if contract_files and not self._contract_connected(task, contract_files):
             return self._block_contract(
-                task, "гейт не исполняет тест контракта "
-                f"{task['contract']['test']}: с битыми сценариями он зелёный")
+                task, f"гейт не показал расхождений {task['contract']['test']} "
+                "на заведомо неверных ответах: тест не исполняется, падает раньше "
+                "сравнения или не печатает строку FAIL с входом и ответами; лог — "
+                f".swarm/log/{task['id']}-contract-gate-*.log")
 
         # Решение человека действует на ВСЮ задачу, а не на одну итерацию:
         # иначе после первого же ревью feedback перезаписывается находками,
@@ -1029,6 +1039,9 @@ class Loop:
                     ):
                         instant_crashes += 1
                         if instant_crashes >= 2:
+                            # Задача вернётся в очередь: чужих файлов в дереве
+                            # следующий запуск не примет.
+                            gitops.revert(self, list(self._contract_files))
                             self.state.set_status(
                                 tid, "pending", reason="executor_unavailable"
                             )
