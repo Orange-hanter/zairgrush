@@ -2,9 +2,9 @@
 title: "ZeusLogic — Рой агентов: руководство оператора"
 type: guide
 status: draft
-version: 0.49
+version: 0.50
 created: 2026-08-09
-updated: 2026-12-28
+updated: 2026-12-30
 related:
   - 05-agent-swarm.md
   - 07-experiments-journal.md
@@ -731,7 +731,7 @@ boot smoke нужно поднимать приложение без внешн�
 | `confirm_lens` | нет | `security` | «Кем исполнять» |
 | `confirmations` | 2 | 2 | «Конфигурация прогона» |
 | `acceptance_check` | `false` | `true` | «Сверка приёмки по пунктам» |
-| `minor_fix_rounds` | 0 | 0 | «Реестр находок»; 1 включает владелец |
+| `minor_fix_rounds` | 0 | 1 | «Реестр находок»; решение владельца, Q-002 |
 | `[[gate_lanes]]` | нет | `boot` всегда, `integration` по путям | «Конфигурация прогона» |
 | `[openrouter].code` | `deny` | `allow` | «Роли на OpenRouter» |
 
@@ -1502,6 +1502,11 @@ swarm --root . impact <symbol>      # кто зовёт символ перед 
 §1 — оно не формальность.
 
 ## Журнал изменений
+
+### v0.50 (2026-12-30)
+
+- «Фабрика на OpenRouter»: `minor_fix_rounds = 1` на стенде — решение
+  владельца по Q-002.
 
 ### v0.49 (2026-12-28)
 
