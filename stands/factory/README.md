@@ -60,6 +60,9 @@ cod-doc, и задача ждёт ответа.
    `dropped_acceptance` с причиной.
 2. `swarm plan --from plan.json --dry-run`: неверные ссылки и слабые места
    постановки видны до прогона.
+   Задача с правилом несёт `contract`: модель и тест лежат в
+   `.swarm/contracts/<id>/`, проверка — `swarm contract <id>`. Dafny на другой
+   машине — [`dafny-remote.sh`](dafny-remote.sh).
 3. Владелец смотрит план; затем `swarm plan --from plan.json --goal "…"`.
 4. `swarm run --limit 1` — первая задача отдельно, дальше `swarm go`.
 

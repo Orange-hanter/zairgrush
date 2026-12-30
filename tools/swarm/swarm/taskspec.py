@@ -140,7 +140,7 @@ def refs(task: dict[str, Any]) -> list[tuple[str, int, int]]:
             if "/" in m[1] or m[2].lower() in _CODE]
 
 
-def _bodies(diff: Any) -> list[tuple[Any, Any, dict[str, Any]]]:
+def bodies(diff: Any) -> list[tuple[Any, Any, dict[str, Any]]]:
     ops = diff.get("ops") if isinstance(diff, dict) else None
     return [(op.get("op"), op.get("id"), op["task"])
             for op in (ops if isinstance(ops, list) else [])
@@ -150,16 +150,16 @@ def _bodies(diff: Any) -> list[tuple[Any, Any, dict[str, Any]]]:
 def ref_errors(diff: Any, tasks: list[dict[str, Any]],
                root: pathlib.Path) -> list[str]:
     """Ссылки плана, которых в рабочем дереве нет."""
-    bodies = _bodies(diff)
+    tasks_in = bodies(diff)
     # Файл, который создаёт задача очереди, ещё не существует законно.
     planned: set[str] = set()
-    for t in [*tasks, *(b for _, _, b in bodies)]:
+    for t in [*tasks, *(b for _, _, b in tasks_in)]:
         paths = t.get("paths")
         planned |= {p for p in (paths if isinstance(paths, list) else [])
                     if isinstance(p, str)}
-    names = files(root) if any(refs(b) for _, _, b in bodies) else []
+    names = files(root) if any(refs(b) for _, _, b in tasks_in) else []
     out = []
-    for _, tid, body in bodies:
+    for _, tid, body in tasks_in:
         for ref, first, last in refs(body):
             if ref in planned and not (root / ref).exists():
                 continue
@@ -183,7 +183,7 @@ def shape_errors(diff: Any) -> list[str]:
     """Форма плана из файла. У модели её держит --json-schema, у файла —
     никто: строка вместо списка paths дошла бы до проверки границ."""
     out = []
-    for op, tid, body in _bodies(diff):
+    for op, tid, body in bodies(diff):
         out += [f"{tid}: неизвестное поле {k!r}"
                 for k in body if k not in _TASK_FIELDS]
         out += [f"{tid}: {k} — не список строк" for k in _LISTS

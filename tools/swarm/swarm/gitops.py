@@ -27,6 +27,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import boundarynote as boundarynote_mod  # noqa: E402
+import contract as contract_mod  # noqa: E402
 import engines  # noqa: E402
 import helpers  # noqa: E402
 import pathsafe  # noqa: E402
@@ -534,10 +535,16 @@ def scope_check(loop: LoopLike, task: dict[str, Any],
     def is_protected(path: str) -> bool:
         return any(fnmatch.fnmatch(path, p) for p in protected)
 
+    # Контракт сверяется с копией петли, а не по списку изменённых: удалённый
+    # или спрятанный от git сценарий в том списке не появился бы.
+    contract_files = getattr(loop, "_contract_files", None) or {}
     unlocking = [pat for pat in allowed
                  if is_protected(pat) and pat not in authored]
-    bad, touched_tests = [], []
+    bad: list[str] = []
+    touched_tests = contract_mod.tampered(loop.state.root, contract_files)
     for path in loop.state.changed_files():
+        if path in contract_files:
+            continue
         if state_mod.owned_by_loop(path):
                 # Конфиг и состояние ПЕТЛИ — не материал задачи. Судить
                 # их страж не имеет права ни при каком раскладе: на

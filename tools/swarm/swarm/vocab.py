@@ -27,7 +27,7 @@ from typing import Any
 PHASE_RU = {
     "gate": "гейт", "scope": "границы", "implement": "исполнитель",
     "review": "ревьюер", "verification": "проверки", "policy": "политики",
-    "integrity": "целостность",
+    "integrity": "целостность", "contract": "контракт",
 }
 STATUS_RU = {
     "pending": "в очереди", "in_progress": "в работе", "in_review": "на ревью",
@@ -66,6 +66,8 @@ KIND_RU = {
     "gate_failed": "гейт красный",
     "scope_violation": "нарушение границ",
     "signature_violation": "нарушение замороженных сигнатур",
+    "contract_proved": "контракт доказан",
+    "contract_unproved": "контракт не готов",
     "deviations_declared": "исполнитель заявил отступления",
     "acceptance_unmet": "пункты приёмки не выполнены",
     "acceptance_evidence_missing": "доказательство пункта не найдено",
@@ -133,6 +135,7 @@ QKIND_RU = {
 # длиннее одного слова намеренно: человек читает их в тот момент, когда
 # прогон уже встал, и «invalid_verdict» ему в этот момент не помогает.
 REASON_RU = {
+    "contract_unproved": "контракт не готов — модель не доказана или не проверяет код",
     "baseline_red": "красный baseline — гейт падал ещё до работы агента",
     "dispute": "спор исполнителя — он считает задачу невыполнимой как поставлена",
     "integrity": "нарушена неприкосновенность истории или состояния петли",
@@ -587,6 +590,14 @@ NARRATORS: dict[str, Narrator] = {
         f"откат к лучшему раунду не состоялся: {_s(r.get('stderr'))}",
         {"stderr"}),
     "gate_failed": _gate_failed,
+    "contract_proved": lambda r: (
+        (f"контракт доказан: законов {r.get('laws')}, сценариев "
+         f"{r.get('scenarios')}; файлы: "
+         + ", ".join(map(str, _seq(r.get("files")) or ["?"]))),
+        {"laws", "scenarios", "files"}),
+    "contract_unproved": lambda r: (
+        (f"контракт не готов, исполнитель не запускался: "
+         f"{_s(r.get('reason'), 400)}"), {"reason"}),
     "scope_violation": _scope_violation,
     "signature_violation": _signature_violation,
     "deviations_declared": _deviations_declared,
