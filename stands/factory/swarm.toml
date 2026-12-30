@@ -28,7 +28,7 @@ plan_model = "opus"
 max_iterations = 3
 confirmations = 2
 acceptance_check = true      # отметка на каждый пункт приёмки
-minor_fix_rounds = 0         # 1 — раунд доводки по мелочам; решает владелец
+minor_fix_rounds = 1         # раунд доводки по мелочам: решение владельца, Q-002
 quota_resume = "auto"        # окно Claude кончилось — дождаться сброса и продолжить
 
 # СВОЁ. Правится только файл, названный в paths задачи явно. Сюда входит всё,
